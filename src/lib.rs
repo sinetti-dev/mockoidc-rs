@@ -13,20 +13,20 @@ use std::net::SocketAddr;
 /// up-front so consumers can write the integration scaffolding ahead of the
 /// endpoint behaviour.
 pub struct MockIssuer {
-    addr: SocketAddr,
+	addr: SocketAddr,
 }
 
 impl MockIssuer {
-    /// Returns the issuer base URL — the value clients should use for OIDC
-    /// discovery (`<issuer>/.well-known/openid-configuration`).
-    #[must_use]
-    pub fn issuer(&self) -> String {
-        format!("http://{}", self.addr)
-    }
+	/// Returns the issuer base URL — the value clients should use for OIDC
+	/// discovery (`<issuer>/.well-known/openid-configuration`).
+	#[must_use]
+	pub fn issuer(&self) -> String {
+		format!("http://{}", self.addr)
+	}
 
-    /// Returns the bound socket address.
-    #[must_use]
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
+	/// Returns the bound socket address.
+	#[must_use]
+	pub fn addr(&self) -> SocketAddr {
+		self.addr
+	}
 }
