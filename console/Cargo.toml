@@ -1,0 +1,16 @@
+[package]
+name = "mockoidc-console"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone mockoidc binary for sidecar / container test deployments"
+
+[[bin]]
+name = "mockoidc"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+mockoidc-kit = { path = "../kit" }

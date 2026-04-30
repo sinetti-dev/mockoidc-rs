@@ -1,25 +1,13 @@
 # mockoidc-rs
 
-Lightweight OIDC issuer for Rust integration tests. Single crate publishing both a library and a binary.
+Lightweight OIDC issuer for Rust integration tests. Cargo workspace.
 
-## Use
+## Crates
 
-As a library, embedded in a tokio test:
-
-```rust
-let issuer = mockoidc::MockIssuer::start().await?;
-let token = issuer.user("alice").id_token();
-```
-
-As a binary, run as a sidecar / container:
-
-```sh
-mockoidc serve --listen 127.0.0.1:9090
-```
-
-## Endpoints
-
-`/.well-known/openid-configuration`, `/jwks`, `/authorize`, `/token`, `/userinfo`, `/end_session`.
+| Path | Package | Purpose |
+|---|---|---|
+| `kit/` | `mockoidc-kit` | Library API. Embed in a tokio test, get a runnable issuer. |
+| `console/` | `mockoidc-console` | Binary `mockoidc`. Standalone issuer for sidecar / container test deployments. |
 
 ## License
 

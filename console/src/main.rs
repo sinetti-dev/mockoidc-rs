@@ -4,5 +4,8 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-	println!("mockoidc {} — endpoint wiring lands incrementally", env!("CARGO_PKG_VERSION"));
+	println!(
+		"mockoidc {} — endpoint wiring lands incrementally",
+		env!("CARGO_PKG_VERSION")
+	);
 }

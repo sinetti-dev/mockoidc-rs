@@ -1,0 +1,11 @@
+[package]
+name = "mockoidc-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Library API for an embedded OIDC issuer used in Rust integration tests"
+
+[lints]
+workspace = true
+
+[dependencies]
