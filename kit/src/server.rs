@@ -1,14 +1,17 @@
 //! HTTP server for the mock issuer.
 //!
 //! Boots an axum app on `127.0.0.1:0` (ephemeral port) and exposes
-//! the read-only surface of `OpenID` Connect Discovery 1.0:
+//! the read-only surface of `OpenID` Connect Core/Discovery 1.0:
 //!
 //! - `/.well-known/openid-configuration`—the discovery document
 //! - `/jwks`—the JSON Web Key Set advertised by discovery
+//! - `/userinfo`—bearer-protected; returns the token's claims as
+//!   JSON, with JWT-only claims (`iss`, `aud`, `exp`, `iat`,
+//!   `nbf`, `jti`) stripped
 //!
-//! `/userinfo` and `/token` are not implemented in this slice. The
-//! kit is built around minting tokens directly through the builder
-//! API rather than serving them via authorisation flows.
+//! `/token` is not implemented. The kit is built around minting
+//! tokens directly through the builder API rather than serving
+//! them via authorisation flows.
 //!
 //! The server runs on a tokio task spawned by `MockIssuer::start()`.
 //! The task is owned by the `MockIssuer` and aborted on drop, so a
@@ -26,6 +29,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Json;
 use axum::routing::get;
 use serde_json::{Value, json};
@@ -193,6 +197,7 @@ fn router(state: AppState) -> Router {
 	Router::new()
 		.route("/.well-known/openid-configuration", get(discovery))
 		.route("/jwks", get(jwks))
+		.route("/userinfo", get(userinfo))
 		.with_state(state)
 }
 
@@ -216,4 +221,63 @@ async fn discovery(State(state): State<AppState>) -> Json<Value> {
 /// used to sign every ID token this issuer mints.
 async fn jwks(State(state): State<AppState>) -> Json<Value> {
 	Json(state.signer.jwks())
+}
+
+/// JWT-only claim names that are stripped from the userinfo
+/// response. These describe a token's lifecycle (where it came
+/// from, who it's for, when it expires) rather than the user's
+/// attributes; including them in `/userinfo` would muddy the
+/// response and risk leaking lifecycle metadata into downstream
+/// systems that copy userinfo into headers or logs.
+const JWT_ONLY_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];
+
+/// Serves the userinfo document for a valid bearer.
+///
+/// Returns 401 (with no body) for any of:
+/// - missing `Authorization` header
+/// - non-`Bearer` scheme
+/// - bearer that fails signature, issuer, or expiry validation
+///
+/// On success returns the token's claims as JSON, with
+/// `JWT_ONLY_CLAIMS` removed. Audience is not validated here;
+/// see `Signer::verify` for the rationale.
+async fn userinfo(
+	State(state): State<AppState>,
+	headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+	let token = extract_bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+	let mut claims = state
+		.signer
+		.verify(token, &state.issuer_url)
+		.map_err(|_| StatusCode::UNAUTHORIZED)?;
+	strip_jwt_only_claims(&mut claims);
+	Ok(Json(claims))
+}
+
+/// Extracts the bearer token from an `Authorization` header.
+/// Returns `None` if the header is absent, malformed, or carries
+/// a scheme other than `Bearer` (case-insensitive per
+/// RFC 7235 §2.1).
+fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
+	let header_value = headers.get(header::AUTHORIZATION)?;
+	let value_str = header_value.to_str().ok()?;
+	let (scheme, token) = value_str.split_once(' ')?;
+	if scheme.eq_ignore_ascii_case("bearer") {
+		Some(token.trim())
+	} else {
+		None
+	}
+}
+
+/// Removes `JWT_ONLY_CLAIMS` from a JSON object in place. Does
+/// nothing if the value is not an object; that case is
+/// unreachable for tokens this issuer mints (RFC 7519 requires
+/// JWT payloads to be objects), so silently no-op'ing is
+/// preferable to panicking.
+fn strip_jwt_only_claims(value: &mut Value) {
+	if let Value::Object(object) = value {
+		for claim in JWT_ONLY_CLAIMS {
+			object.remove(*claim);
+		}
+	}
 }

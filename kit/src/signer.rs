@@ -7,12 +7,14 @@
 //! worth catching.
 //!
 //! The module's public surface is intentionally small: `new`,
-//! `sign`, `jwks`. A future slice may add `verify` for the
-//! `/userinfo` handler; until then, verification lives in the
-//! integration tests via the JWKS round-trip.
+//! `sign`, `verify`, `jwks`. The signer holds both an
+//! `EncodingKey` (for issuance) and a `DecodingKey` (for
+//! verification) derived from the same RSA keypair, so the
+//! `/userinfo` handler can validate inbound bearers without
+//! re-fetching its own JWKS.
 
 use base64ct::{Base64UrlUnpadded, Encoding};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
@@ -33,12 +35,15 @@ const KEY_BITS: usize = 2048;
 const KID: &str = "mockoidc-key-1";
 
 /// Holds the signing key in the format `jsonwebtoken` wants for
-/// issuance and a pre-built JWK in the format JWKS consumers
-/// expect. Both are derived from a single `RsaPrivateKey` at
-/// construction time; the private key itself is dropped afterwards
-/// because it is no longer needed.
+/// issuance, a matching decoding key for verifying inbound
+/// bearers (e.g. on the `/userinfo` handler), and a pre-built
+/// JWK in the format JWKS consumers expect. All three are
+/// derived from a single `RsaPrivateKey` at construction time;
+/// the private key itself is dropped afterwards because it is no
+/// longer needed.
 pub(crate) struct Signer {
 	encoding_key: EncodingKey,
+	decoding_key: DecodingKey,
 	public_jwk: Value,
 }
 
@@ -61,6 +66,11 @@ pub enum SignerError {
 	KeyGeneration(rsa::Error),
 	/// PKCS#1 DER encoding of the freshly generated private key failed.
 	Encoding(rsa::pkcs1::Error),
+	/// Building the verification key from the freshly generated
+	/// public key components failed. This should be unreachable
+	/// in practice: the components come from a keypair we just
+	/// generated and base64-encoded ourselves.
+	Decoding(jsonwebtoken::errors::Error),
 }
 
 impl std::fmt::Display for SignerError {
@@ -72,6 +82,9 @@ impl std::fmt::Display for SignerError {
 			Self::Encoding(err) => {
 				write!(formatter, "rsa private key encoding failed: {err}")
 			}
+			Self::Decoding(err) => {
+				write!(formatter, "rsa verification key build failed: {err}")
+			}
 		}
 	}
 }
@@ -81,14 +94,17 @@ impl std::error::Error for SignerError {
 		match self {
 			Self::KeyGeneration(err) => Some(err),
 			Self::Encoding(err) => Some(err),
+			Self::Decoding(err) => Some(err),
 		}
 	}
 }
 
 impl Signer {
-	/// Generates a fresh 2048-bit RSA keypair and stages both the
-	/// signing material (PKCS#1 DER for `jsonwebtoken`) and the
-	/// public JWK (JSON for the JWKS endpoint).
+	/// Generates a fresh 2048-bit RSA keypair and stages the
+	/// signing key (PKCS#1 DER for `jsonwebtoken`), the matching
+	/// verification key (built from the public modulus and
+	/// exponent), and the public JWK (JSON for the JWKS
+	/// endpoint).
 	pub(crate) fn new() -> Result<Self, SignerError> {
 		// `rand::thread_rng()` from rand 0.8 satisfies `rsa`
 		// 0.9's `CryptoRngCore` bound via the shared `rand_core`
@@ -105,9 +121,19 @@ impl Signer {
 		let der = private_key.to_pkcs1_der().map_err(SignerError::Encoding)?;
 		let encoding_key = EncodingKey::from_rsa_der(der.as_bytes());
 
-		let public_jwk = build_jwk(&public_key);
+		// Compute the public components once, then reuse them
+		// for both the verification key and the JWK so the two
+		// can never drift apart (e.g. by encoding the modulus
+		// differently in one place than the other).
+		let modulus = Base64UrlUnpadded::encode_string(&public_key.n().to_bytes_be());
+		let exponent = Base64UrlUnpadded::encode_string(&public_key.e().to_bytes_be());
+		let decoding_key =
+			DecodingKey::from_rsa_components(&modulus, &exponent).map_err(SignerError::Decoding)?;
+		let public_jwk = build_jwk(&modulus, &exponent);
+
 		Ok(Self {
 			encoding_key,
+			decoding_key,
 			public_jwk,
 		})
 	}
@@ -129,15 +155,34 @@ impl Signer {
 		header.kid = Some(KID.to_string());
 		encode(&header, claims, &self.encoding_key)
 	}
+
+	/// Verifies an inbound JWT against this issuer's signing
+	/// key. The token must be RS256, must carry an `iss` claim
+	/// equal to `expected_issuer`, and must not be expired.
+	/// Audience is deliberately not validated—`/userinfo` is
+	/// shared across audiences in the standard OIDC flow, and a
+	/// strict `aud` check here would reject access tokens that
+	/// were minted for a different relying party than the test
+	/// happens to have configured.
+	pub(crate) fn verify(
+		&self,
+		token: &str,
+		expected_issuer: &str,
+	) -> Result<Value, jsonwebtoken::errors::Error> {
+		let mut validation = Validation::new(Algorithm::RS256);
+		validation.set_issuer(&[expected_issuer]);
+		validation.validate_aud = false;
+		decode::<Value>(token, &self.decoding_key, &validation).map(|data| data.claims)
+	}
 }
 
 /// Builds the JWK representation of an RSA public key per RFC 7517
 /// §4 and RFC 7518 §6.3. Modulus and exponent are emitted as
 /// base64url-unpadded big-endian byte strings, the format every
-/// JWKS consumer expects.
-fn build_jwk(public_key: &RsaPublicKey) -> Value {
-	let modulus = Base64UrlUnpadded::encode_string(&public_key.n().to_bytes_be());
-	let exponent = Base64UrlUnpadded::encode_string(&public_key.e().to_bytes_be());
+/// JWKS consumer expects. The components are computed once in
+/// `Signer::new` and threaded through here so the JWK and the
+/// `DecodingKey` see the exact same bytes.
+fn build_jwk(modulus: &str, exponent: &str) -> Value {
 	json!({
 		"kty": "RSA",
 		"use": "sig",
