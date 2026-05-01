@@ -2,10 +2,12 @@
 //!
 //! Embed in a tokio test, point an OIDC client at the returned URL,
 //! mint ID tokens against deterministic fixtures, and verify them
-//! through the issuer's JWKS. The kit targets the surface APISIX's
-//! `openid-connect` plugin reads in bearer-only mode—discovery,
-//! JWKS, userinfo—and deliberately does not implement an interactive
-//! auth flow.
+//! through the issuer's JWKS. The kit targets the read-only surface
+//! of the `OpenID` Connect Discovery and Core specs—`/.well-known/openid-configuration`,
+//! the JWKS, and `/userinfo`—and deliberately does not implement
+//! an interactive authorisation flow. Tokens are minted directly
+//! through the builder API rather than redeemed from an
+//! authorisation code.
 //!
 //! # Example
 //!
@@ -35,9 +37,9 @@
 //! `too_many_lines` budget), not to be reused independently.
 
 #![forbid(unsafe_code)]
-// `module_name_repetitions` fires on `signer::Signer`, but the type is
-// `pub(crate)` and never appears in a public path, so the repetition is
-// invisible to consumers of the crate.
+// `module_name_repetitions` fires on `signer::Signer`, but the type
+// is `pub(crate)` and never appears in a public path, so the
+// repetition is invisible to consumers of the crate.
 #![allow(clippy::module_name_repetitions)]
 
 mod server;

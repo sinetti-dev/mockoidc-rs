@@ -9,75 +9,80 @@ description = "Library API for an embedded OIDC issuer used in Rust integration 
 workspace = true
 
 [dependencies]
-# Axum HTTP server. Pinned to 0.8 to match Kivi's `feature/daemon-http`
-# branch—when the mock eventually consumes Sinetti's runtime/crypto crates,
-# sharing the axum major version avoids re-resolution churn at the workspace
-# boundary. We use a tiny slice of axum (Router, Json responses, State
-# extraction) so the surface is stable across point releases.
+# Axum HTTP server. We use a small slice of its surface—`Router`, `Json`
+# responses, `State` extraction, the `get` route helper—so the kit
+# stays insulated from churn in less-stable axum APIs. Pinned to 0.8
+# because that is the current major and we have no need to track
+# pre-release tags.
 axum = "0.8"
 
-# Constant-time base64 encoder/decoder. Used to encode the RSA modulus and
-# exponent as base64url-unpadded strings inside the JWK document, per
-# RFC 7518 §6.3. We pull `base64ct` rather than the more popular `base64`
-# crate to match Kivi's `feature/crypto` dependency choice—the swap-later
-# constraint in `mockoidc_rs_purpose.md` is easier when the encoders agree.
-# The `alloc` feature enables the `Encoding::encode_string` helper that
-# returns an owned `String`.
+# Constant-time base64 encoder. We use it to render the RSA public
+# modulus and exponent as base64url-unpadded strings inside the JWK
+# document, per RFC 7518 §6.3. The `alloc` feature enables
+# `Encoding::encode_string`, the helper that returns an owned
+# `String`—the rest of `base64ct` works without `alloc`, but the
+# JWK builder needs owned strings to embed into a `serde_json::Value`.
 base64ct = { version = "1", features = ["alloc"] }
 
-# JWT issuance and verification. We use this directly here for issuance
-# (RS256 signing of the ID token) and rely on it transitively in tests for
-# verification. When Sinetti's `crypto` crate matures into a complete JWS
-# implementation we can swap the signing call site behind our existing
-# signer boundary; the public API of the kit does not leak `jsonwebtoken`
-# types, so the swap is local.
+# JWT issuance and verification. Provides the signing primitive for
+# `Signer::sign` (RS256 over a `serde_json::Value` payload) and the
+# verification primitive for `Signer::verify` and the JWKS-consuming
+# integration tests. The kit's public API does not leak `jsonwebtoken`
+# types, so any future swap to a different JWS implementation stays
+# local to the `signer` module.
 jsonwebtoken = "9"
 
 # Cryptographically secure RNG used by the `rsa` crate during keypair
 # generation. Pinned to the 0.8 series because that is what `rsa` 0.9
-# expects (`rand_core` 0.6 era). Bumping `rand` past 0.8 without bumping
-# `rsa` will produce a trait mismatch on `RsaPrivateKey::new`.
+# expects: both transitively depend on `rand_core` 0.6, and bumping
+# `rand` past 0.8 without bumping `rsa` produces a trait mismatch on
+# `RsaPrivateKey::new`'s `CryptoRngCore` bound.
 rand = "0.8"
 
 # RSA primitives. Generates a fresh 2048-bit keypair when the issuer
-# starts and exposes the public modulus and exponent for the JWK document.
-# We use the default feature set (which includes `pem`, `std`, and
-# `u64_digit`)—Kivi disables defaults for daemon footprint reasons, but
-# this crate is a test mock where compile-time and binary size do not
-# warrant the extra `default-features = false` discipline.
+# starts and exposes the public modulus and exponent for the JWK
+# document. We use the default feature set; minimal-feature builds
+# (`default-features = false`) are a hardening discipline for
+# production daemons and not a concern for a test mock.
 rsa = "0.9"
 
-# Serde core. The `derive` feature is required for `#[derive(Serialize)]`
-# on any future config or response types we add for `console`. The kit
-# itself currently uses `serde_json::Value` for claims, but the workspace
-# is small enough that pulling derive once at this crate is harmless.
+# Serde core. The `derive` feature is required for any future
+# `#[derive(Serialize)]` or `#[derive(Deserialize)]` types we add
+# (configuration structs for the `console` binary, response shapes
+# for additional endpoints). The kit itself currently uses
+# `serde_json::Value` exclusively, but pulling `derive` here once
+# avoids a churn point when typed structs do appear.
 serde = { version = "1", features = ["derive"] }
 
-# JSON construction and parsing. The discovery document, JWKS, and ID
-# token claims are all built as `serde_json::Value` rather than typed
-# structs because the AIG claim shape is the open ICEYE clarification
-# (Action A-04, due 2026-05-09)—keeping the claim bag dynamic now
-# avoids rework once the shape lands.
+# JSON construction and parsing. The discovery document, JWKS, and
+# ID token claims are all built and consumed as `serde_json::Value`
+# rather than typed structs. A typed claim model would force the
+# kit to commit to one consumer's claim shape; staying dynamic
+# lets each test set whatever claims it wants without changes to
+# the kit's surface.
 serde_json = "1"
 
-# Tokio async runtime. We enable a deliberately narrow feature slice:
-# `macros` for `#[tokio::main]` / `#[tokio::test]` (used by `console` and
-# integration tests respectively), `net` for the `TcpListener` that backs
-# the issuer's HTTP server, and `rt-multi-thread` for the test runtime
-# scheduler. We do not enable `full` because the mock has no need for
-# timers, signals, or process management—`full` would pull dependencies
-# we never call into.
+# Tokio async runtime. We enable a deliberately narrow feature
+# slice: `macros` for `#[tokio::main]` / `#[tokio::test]` (used by
+# the `console` binary and integration tests respectively), `net`
+# for the `TcpListener` that backs the issuer's HTTP server, and
+# `rt-multi-thread` for the test runtime scheduler. `full` is
+# avoided because the mock has no need for timers, signals, or
+# process management, and `full` would pull dependencies we never
+# call into.
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 
 [dev-dependencies]
-# HTTP client used by integration tests to fetch the discovery document
-# and JWKS from the running issuer. `default-features = false` strips the
-# default `default-tls` feature; the tests only ever hit `http://127.0.0.1`
-# so we save a system-OpenSSL dependency on macOS/Linux CI runners. The
-# `json` feature pulls in `serde_json` integration for `.json()` decoding.
+# HTTP client used by integration tests to fetch discovery, JWKS,
+# and userinfo from a running issuer. `default-features = false`
+# strips `default-tls`; the tests only ever hit `http://127.0.0.1`,
+# so we save a system-OpenSSL dependency on macOS and Linux CI
+# runners. The `json` feature pulls in `serde_json` integration so
+# `.json()` decoding works on responses.
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
-# Tokio for `#[tokio::test]`. Re-declared in dev-dependencies so the
-# `macros` and `rt-multi-thread` features are guaranteed to be present
-# even if the main dependency feature set is later trimmed.
+# Tokio for `#[tokio::test]`. Re-declared in dev-dependencies so
+# the `macros` and `rt-multi-thread` features are guaranteed
+# present even if the main dependency feature set is later
+# trimmed.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
