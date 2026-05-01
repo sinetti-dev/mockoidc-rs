@@ -1,32 +1,49 @@
 //! Lightweight OIDC issuer for Rust integration tests.
 //!
-//! Embed in a tokio test, point an OIDC client at the returned URL, exercise
-//! authorisation and token flows against deterministic fixtures.
+//! Embed in a tokio test, point an OIDC client at the returned URL,
+//! mint ID tokens against deterministic fixtures, and verify them
+//! through the issuer's JWKS. The kit targets the surface APISIX's
+//! `openid-connect` plugin reads in bearer-only mode—discovery,
+//! JWKS, userinfo—and deliberately does not implement an interactive
+//! auth flow.
+//!
+//! # Example
+//!
+//! ```no_run
+//! # use mockoidc_kit::MockIssuer;
+//! # use serde_json::json;
+//! # async fn run() {
+//! let issuer = MockIssuer::start().await.unwrap();
+//! let token = issuer
+//!     .user("alice")
+//!     .claim("email", "alice@example.com")
+//!     .claim("groups", json!(["admins"]))
+//!     .mint_id_token();
+//! // Use `token` as a bearer in your integration test.
+//! # }
+//! ```
+//!
+//! # Module layout
+//!
+//! - `server`—the `MockIssuer` type and its axum app
+//! - `signer`—RSA keypair, JWT signing, JWK publication
+//! - `user`—the `UserBuilder` returned from `MockIssuer::user`
+//!
+//! All three are private modules; the public surface is the
+//! re-exports below. Internal coupling is intentional—the modules
+//! exist to keep functions short (per the workspace's clippy
+//! `too_many_lines` budget), not to be reused independently.
 
 #![forbid(unsafe_code)]
+// `module_name_repetitions` fires on `signer::Signer`, but the type is
+// `pub(crate)` and never appears in a public path, so the repetition is
+// invisible to consumers of the crate.
+#![allow(clippy::module_name_repetitions)]
 
-use std::net::SocketAddr;
+mod server;
+mod signer;
+mod user;
 
-/// A running mock OIDC issuer.
-///
-/// Implementation lands incrementally; the type and shape are committed
-/// up-front so consumers can write the integration scaffolding ahead of the
-/// endpoint behaviour.
-pub struct MockIssuer {
-	addr: SocketAddr,
-}
-
-impl MockIssuer {
-	/// Returns the issuer base URL — the value clients should use for OIDC
-	/// discovery (`<issuer>/.well-known/openid-configuration`).
-	#[must_use]
-	pub fn issuer(&self) -> String {
-		format!("http://{}", self.addr)
-	}
-
-	/// Returns the bound socket address.
-	#[must_use]
-	pub fn addr(&self) -> SocketAddr {
-		self.addr
-	}
-}
+pub use server::{MockIssuer, StartError};
+pub use signer::SignerError;
+pub use user::UserBuilder;
