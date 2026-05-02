@@ -110,7 +110,13 @@ fn router(state: AppState) -> Router {
 			get(handlers::discovery),
 		)
 		.route("/jwks", get(handlers::jwks))
-		.route("/userinfo", get(handlers::userinfo));
+		.route("/userinfo", get(handlers::userinfo))
+		// `/authorize` and `/token` are 501 placeholders that
+		// exist solely so the discovery-advertised URLs
+		// resolve. See `handlers::authorize` /
+		// `handlers::token` for the rationale.
+		.route("/authorize", get(handlers::authorize))
+		.route("/token", post(handlers::token));
 	if state.admin_secret.is_some() {
 		router = router.route("/mint", post(mint::mint));
 	}

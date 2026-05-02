@@ -18,6 +18,7 @@
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use mockoidc_kit::MockIssuer;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 /// Verifies that the discovery document is reachable, well-formed,
@@ -74,6 +75,21 @@ async fn discovery_advertises_required_endpoints() {
 	assert_eq!(
 		document["userinfo_endpoint"],
 		Value::String(format!("{}/userinfo", issuer.issuer())),
+	);
+
+	// `authorization_endpoint` and `token_endpoint` are
+	// REQUIRED in OIDC Discovery 1.0 §3 even though the kit
+	// does not actually run those flows. Strict consumers
+	// (e.g. discovery-doc schema validators) reject documents
+	// that omit them. Both URLs resolve to a 501 handler in
+	// the kit—see the `placeholder_endpoints_*` tests below.
+	assert_eq!(
+		document["authorization_endpoint"],
+		Value::String(format!("{}/authorize", issuer.issuer())),
+	);
+	assert_eq!(
+		document["token_endpoint"],
+		Value::String(format!("{}/token", issuer.issuer())),
 	);
 
 	// The mock signs only with RS256. Advertising any other
@@ -224,4 +240,44 @@ async fn minted_id_token_verifies_against_jwks() {
 	assert_eq!(decoded.claims["aud"], "mockoidc");
 	assert!(decoded.claims["iat"].is_number(), "iat is numeric");
 	assert!(decoded.claims["exp"].is_number(), "exp is numeric");
+}
+
+/// `GET /authorize` is a 501 placeholder. The kit does not run
+/// authorisation code flows (or any other interactive flow), but
+/// the endpoint must exist so the URL advertised in discovery
+/// resolves to a defined HTTP status. 501 Not Implemented is the
+/// honest answer: "the server understands the request but
+/// declines to implement it" maps cleanly to "this issuer is a
+/// mock and does not run this flow".
+#[tokio::test]
+async fn placeholder_authorization_endpoint_returns_501() {
+	let issuer = MockIssuer::start().await.expect("start issuer");
+
+	let response = reqwest::get(format!("{}/authorize", issuer.issuer()))
+		.await
+		.expect("fetch /authorize");
+
+	assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+}
+
+/// `POST /token` is a 501 placeholder for the same reason as
+/// `/authorize`. Currently the kit mints tokens via the builder
+/// API or `/mint`, never via authorisation-code redemption or
+/// token exchange. A future slice may replace the placeholder
+/// with a real handler (e.g. for RFC 8693); the test will fail
+/// at that point and force the implementer to either update
+/// the assertion or split a new test out for the real
+/// behaviour.
+#[tokio::test]
+async fn placeholder_token_endpoint_returns_501() {
+	let issuer = MockIssuer::start().await.expect("start issuer");
+	let client = reqwest::Client::new();
+
+	let response = client
+		.post(format!("{}/token", issuer.issuer()))
+		.send()
+		.await
+		.expect("post /token");
+
+	assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
 }

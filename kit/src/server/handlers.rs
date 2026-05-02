@@ -12,7 +12,7 @@
 //! `JWT_ONLY_CLAIMS` and `strip_jwt_only_claims`) live here.
 
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use serde_json::{Value, json};
 
@@ -30,16 +30,47 @@ const JWT_ONLY_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];
 /// at the issuer URL the caller bound at startup, which is the only
 /// guarantee a discovery consumer needs to chase the rest of the
 /// endpoints from here.
+///
+/// `authorization_endpoint` and `token_endpoint` are advertised
+/// to satisfy strict spec-schema validators (OIDC Discovery 1.0 §3
+/// lists both as REQUIRED). The endpoints themselves return 501
+/// Not Implemented—the kit does not run authorisation code or
+/// token-exchange flows—so a consumer that follows discovery and
+/// tries to use them gets a clear, spec-defined failure rather
+/// than the discovery-doc rejection that omitting the fields
+/// would produce.
 pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
 	let issuer_url = state.issuer_url.as_str();
 	Json(json!({
 		"issuer": issuer_url,
+		"authorization_endpoint": format!("{issuer_url}/authorize"),
+		"token_endpoint": format!("{issuer_url}/token"),
 		"jwks_uri": format!("{issuer_url}/jwks"),
 		"userinfo_endpoint": format!("{issuer_url}/userinfo"),
 		"id_token_signing_alg_values_supported": ["RS256"],
 		"response_types_supported": ["id_token"],
 		"subject_types_supported": ["public"],
 	}))
+}
+
+/// Placeholder for `authorization_endpoint`. Always returns
+/// 501 Not Implemented because the kit mints tokens directly
+/// rather than running an authorisation flow. Exists so the
+/// route advertised in discovery resolves to a well-defined
+/// HTTP status rather than 404, which would suggest the
+/// endpoint is missing entirely.
+pub(super) async fn authorize() -> StatusCode {
+	StatusCode::NOT_IMPLEMENTED
+}
+
+/// Placeholder for `token_endpoint`. Always returns 501 Not
+/// Implemented for the same reason as `authorize`. A future
+/// slice may replace this with a real handler (e.g. for
+/// RFC 8693 token exchange); until then the placeholder keeps
+/// the discovery doc honest about every advertised endpoint
+/// resolving to *something*.
+pub(super) async fn token() -> StatusCode {
+	StatusCode::NOT_IMPLEMENTED
 }
 
 /// Serves the JSON Web Key Set. Always exactly one RSA key—the one
