@@ -26,9 +26,12 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use serde_json::{Value, json};
 
-/// No `Authorization` header at all → 401. This is the most basic
-/// authentication contract; if it ever returns 200, every other
-/// security guarantee in the stack is moot.
+/// No `Authorization` header at all → 401 with a
+/// `WWW-Authenticate: Bearer` challenge per RFC 6750 §3. The
+/// header is the canary for spec compliance: a strict client
+/// uses it to recognise the failure as "needs a bearer" rather
+/// than "endpoint is gone", and asserting on it pins the
+/// behaviour against a regression that drops to a bare 401.
 #[tokio::test]
 async fn userinfo_requires_bearer_token() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
@@ -38,6 +41,16 @@ async fn userinfo_requires_bearer_token() {
 		.expect("fetch userinfo");
 
 	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	let challenge = response
+		.headers()
+		.get("www-authenticate")
+		.expect("WWW-Authenticate header present on 401")
+		.to_str()
+		.expect("WWW-Authenticate header is ASCII");
+	assert!(
+		challenge.starts_with("Bearer"),
+		"WWW-Authenticate uses the Bearer scheme: {challenge}",
+	);
 }
 
 /// `Authorization: Bearer <garbage>` → 401. Covers the case where

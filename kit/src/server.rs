@@ -71,7 +71,8 @@ pub use lifecycle::{MockIssuer, StartError, StartOptions};
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
 use crate::signer::Signer;
@@ -114,6 +115,53 @@ fn router(state: AppState) -> Router {
 		router = router.route("/mint", post(mint::mint));
 	}
 	router.with_state(state)
+}
+
+/// Authentication / authorisation failure modes for the
+/// bearer-protected handlers (`/userinfo` and `/mint`).
+///
+/// Implements `IntoResponse` so each variant maps to its own
+/// HTTP status, and—on 401—the spec-mandated
+/// `WWW-Authenticate: Bearer` challenge header that RFC 6750
+/// §3 requires on a bearer-protected response.
+///
+/// Shared by both handlers via the parent module so the
+/// challenge header is constructed in exactly one place.
+pub(super) enum HandlerError {
+	/// Missing or invalid bearer. Maps to 401 with a
+	/// `WWW-Authenticate` challenge so a compliant client
+	/// recognises the failure as "needs a bearer" rather
+	/// than "endpoint is gone".
+	Unauthorized,
+
+	/// Endpoint exists but is not enabled in this
+	/// configuration (currently only used by `/mint` when
+	/// `admin_secret` is unset). 404 because, as far as
+	/// any client should be able to tell, the route is not
+	/// part of this issuer's surface.
+	NotFound,
+}
+
+impl IntoResponse for HandlerError {
+	fn into_response(self) -> Response {
+		match self {
+			Self::Unauthorized => {
+				// `Bearer realm="mockoidc"` is the simplest
+				// RFC 6750-compliant challenge. We do not
+				// yet differentiate "missing" from "invalid"
+				// via the `error=` parameter; that would
+				// require threading a richer error type
+				// through the handlers, and bare `Bearer`
+				// is what 99 % of clients check for.
+				(
+					StatusCode::UNAUTHORIZED,
+					[(header::WWW_AUTHENTICATE, "Bearer realm=\"mockoidc\"")],
+				)
+					.into_response()
+			}
+			Self::NotFound => StatusCode::NOT_FOUND.into_response(),
+		}
+	}
 }
 
 /// Extracts the bearer token from an `Authorization` header.

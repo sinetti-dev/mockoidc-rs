@@ -51,7 +51,8 @@ async fn mint_returns_404_when_admin_secret_not_configured() {
 }
 
 /// With an admin secret configured, requests without an
-/// `Authorization` header get 401. Mirrors the contract on
+/// `Authorization` header get 401 with a `WWW-Authenticate:
+/// Bearer` challenge (RFC 6750 §3). Mirrors the contract on
 /// `/userinfo`: present an authentic bearer or be rejected.
 #[tokio::test]
 async fn mint_requires_admin_bearer() {
@@ -66,6 +67,16 @@ async fn mint_requires_admin_bearer() {
 		.expect("post /mint");
 
 	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	let challenge = response
+		.headers()
+		.get("www-authenticate")
+		.expect("WWW-Authenticate header present on 401")
+		.to_str()
+		.expect("WWW-Authenticate header is ASCII");
+	assert!(
+		challenge.starts_with("Bearer"),
+		"WWW-Authenticate uses the Bearer scheme: {challenge}",
+	);
 }
 
 /// A bearer that is not the configured admin secret is

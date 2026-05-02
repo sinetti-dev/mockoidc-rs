@@ -15,14 +15,14 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::user::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, TokenSpec, mint_id_token};
 
-use super::{AppState, extract_bearer};
+use super::{AppState, HandlerError, extract_bearer};
 
 /// Body schema for `POST /mint`. Every field except `sub` is
 /// optional; serde defaults handle the missing-field cases so a
@@ -58,8 +58,9 @@ pub(super) struct MintResponse {
 /// `admin_secret` (the route is not registered in that case;
 /// this branch is defensive and exists so the type system can
 /// guarantee the handler never runs without a configured
-/// secret). Returns 401 if the request is missing a bearer or
-/// the bearer does not match the configured admin secret. On
+/// secret). Returns 401 with a `WWW-Authenticate: Bearer`
+/// challenge header if the request is missing a bearer or the
+/// bearer does not match the configured admin secret. On
 /// success returns 200 with `{"token": "..."}`. Body parsing
 /// failures are handled by axum's default `Json` rejection,
 /// which produces a 422 (or 400, depending on axum version) and
@@ -68,11 +69,14 @@ pub(super) async fn mint(
 	State(state): State<AppState>,
 	headers: HeaderMap,
 	Json(request): Json<MintRequest>,
-) -> Result<Json<MintResponse>, StatusCode> {
-	let admin_secret = state.admin_secret.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-	let bearer = extract_bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+) -> Result<Json<MintResponse>, HandlerError> {
+	let admin_secret = state
+		.admin_secret
+		.as_deref()
+		.ok_or(HandlerError::NotFound)?;
+	let bearer = extract_bearer(&headers).ok_or(HandlerError::Unauthorized)?;
 	if bearer != admin_secret {
-		return Err(StatusCode::UNAUTHORIZED);
+		return Err(HandlerError::Unauthorized);
 	}
 
 	let spec = TokenSpec {

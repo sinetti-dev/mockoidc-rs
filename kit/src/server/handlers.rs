@@ -12,11 +12,11 @@
 //! `JWT_ONLY_CLAIMS` and `strip_jwt_only_claims`) live here.
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::response::Json;
 use serde_json::{Value, json};
 
-use super::{AppState, extract_bearer};
+use super::{AppState, HandlerError, extract_bearer};
 
 /// JWT-only claim names that are stripped from the userinfo
 /// response. These describe a token's lifecycle (where it came
@@ -50,7 +50,8 @@ pub(super) async fn jwks(State(state): State<AppState>) -> Json<Value> {
 
 /// Serves the userinfo document for a valid bearer.
 ///
-/// Returns 401 (with no body) for any of:
+/// Returns 401 with a `WWW-Authenticate: Bearer` challenge
+/// header (per RFC 6750 §3) for any of:
 /// - missing `Authorization` header
 /// - non-`Bearer` scheme
 /// - bearer that fails signature, issuer, or expiry validation
@@ -61,12 +62,12 @@ pub(super) async fn jwks(State(state): State<AppState>) -> Json<Value> {
 pub(super) async fn userinfo(
 	State(state): State<AppState>,
 	headers: HeaderMap,
-) -> Result<Json<Value>, StatusCode> {
-	let token = extract_bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+) -> Result<Json<Value>, HandlerError> {
+	let token = extract_bearer(&headers).ok_or(HandlerError::Unauthorized)?;
 	let mut claims = state
 		.signer
 		.verify(token, &state.issuer_url)
-		.map_err(|_| StatusCode::UNAUTHORIZED)?;
+		.map_err(|_| HandlerError::Unauthorized)?;
 	strip_jwt_only_claims(&mut claims);
 	Ok(Json(claims))
 }
