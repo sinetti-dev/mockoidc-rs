@@ -1,11 +1,167 @@
-//! `mockoidc` binary entry point. Standalone OIDC issuer for sidecar /
-//! container test deployments.
+//! `mockoidc` binary entry point. Standalone OIDC issuer for
+//! sidecar / container test deployments.
+//!
+//! Loads a TOML config, brings up a `MockIssuer` from
+//! `mockoidc_kit` against the requested bind address and issuer
+//! URL, pre-mints a JWT for each configured user (so non-Rust
+//! test clients can grab tokens from the startup log), and then
+//! waits for SIGINT before returning. Everything operational
+//! happens before `Ctrl+C`; the wait at the end exists only so
+//! the kit's background server task keeps running until the
+//! operator stops it.
+//!
+//! See `config.rs` for the TOML shape.
 
 #![forbid(unsafe_code)]
+// Pedantic complains that `Config` (`config::Config`) repeats
+// the module name. The type is `pub(crate)` and never appears
+// in a public path, so the repetition is invisible to anyone
+// outside this crate.
+#![allow(clippy::module_name_repetitions)]
 
-fn main() {
-	println!(
-		"mockoidc {} — endpoint wiring lands incrementally",
-		env!("CARGO_PKG_VERSION")
-	);
+mod config;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use mockoidc_kit::{MockIssuer, StartOptions, UserBuilder};
+
+use crate::config::{Config, ConfigError, UserConfig};
+
+/// Console arguments. Single mandatory `--config` argument so
+/// the operator must always be explicit about which config file
+/// is in play—no implicit search for `mockoidc.toml` in CWD or
+/// `$HOME` to silently bind a stale config.
+#[derive(Debug, Parser)]
+#[command(name = "mockoidc", version, about = "Standalone OIDC test issuer")]
+struct Console {
+	/// Path to the TOML config file describing the issuer.
+	#[arg(short, long)]
+	config: PathBuf,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+	let console = Console::parse();
+	match run(console).await {
+		Ok(()) => ExitCode::SUCCESS,
+		Err(err) => {
+			eprintln!("mockoidc: {err}");
+			ExitCode::FAILURE
+		}
+	}
+}
+
+/// Real entry point. Returning `Result` from a nested function
+/// (rather than from `main` directly) lets us surface a single
+/// formatted error line via `eprintln!` while still using `?`
+/// freely for propagation.
+async fn run(console: Console) -> Result<(), RunError> {
+	let config = Config::from_path(&console.config)?;
+
+	let options = build_start_options(&config);
+	let issuer = MockIssuer::start_with(options)
+		.await
+		.map_err(RunError::Start)?;
+
+	announce(&issuer, &config);
+	mint_users(&issuer, &config);
+
+	eprintln!("mockoidc: ready; press Ctrl+C to stop");
+	tokio::signal::ctrl_c().await.map_err(RunError::Signal)?;
+	eprintln!("mockoidc: shutting down");
+	Ok(())
+}
+
+/// Translates `Config` into a `StartOptions`. Kept separate so
+/// the construction path is easy to follow (and easy to extend
+/// when more knobs land on `StartOptions`).
+fn build_start_options(config: &Config) -> StartOptions {
+	let mut options = StartOptions::default().with_listen(config.listen);
+	if let Some(issuer_url) = &config.issuer_url {
+		options = options.with_issuer_url(issuer_url);
+	}
+	if let Some(admin_secret) = &config.admin_secret {
+		options = options.with_admin_secret(admin_secret);
+	}
+	options
+}
+
+/// Logs the operator-facing startup banner: bind address,
+/// advertised issuer URL, and whether `/mint` is enabled.
+/// Always to stderr because the binary may later grow a
+/// machine-readable stdout mode for things like a JSON token
+/// dump.
+fn announce(issuer: &MockIssuer, config: &Config) {
+	eprintln!("mockoidc: listening on {}", issuer.addr());
+	eprintln!("mockoidc: issuer URL {}", issuer.issuer());
+	if config.admin_secret.is_some() {
+		eprintln!("mockoidc: /mint endpoint enabled (bearer-protected)");
+	}
+}
+
+/// Pre-mints one ID token per `[[users]]` entry in the config
+/// and writes each token to stderr. The format is one line per
+/// user, prefixed with the `sub` so callers can grep:
+///
+/// ```text
+/// mockoidc: token sub=alice eyJhbGciOi...
+/// ```
+fn mint_users(issuer: &MockIssuer, config: &Config) {
+	for user in &config.users {
+		let token = mint_user(issuer, config, user);
+		eprintln!("mockoidc: token sub={} {token}", user.sub);
+	}
+}
+
+/// Builds a `UserBuilder` from a single `UserConfig` plus the
+/// config-wide audience override and mints the token. Lifted
+/// out of the iteration so the layering of audience and claims
+/// reads top-to-bottom rather than nested inside a `for` loop.
+fn mint_user(issuer: &MockIssuer, config: &Config, user: &UserConfig) -> String {
+	let mut builder: UserBuilder<'_> = issuer.user(&user.sub);
+	if let Some(audience) = &config.audience {
+		builder = builder.audience(audience);
+	}
+	for (key, value) in &user.claims {
+		builder = builder.claim(key.clone(), value.clone());
+	}
+	builder.mint_id_token()
+}
+
+/// Errors that can short-circuit `run`. Hand-rolled to keep
+/// the binary out of `thiserror`/`anyhow` and to surface each
+/// failure mode with an operator-friendly message.
+#[derive(Debug)]
+enum RunError {
+	Config(ConfigError),
+	Start(mockoidc_kit::StartError),
+	Signal(std::io::Error),
+}
+
+impl From<ConfigError> for RunError {
+	fn from(err: ConfigError) -> Self {
+		Self::Config(err)
+	}
+}
+
+impl std::fmt::Display for RunError {
+	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Config(err) => write!(formatter, "{err}"),
+			Self::Start(err) => write!(formatter, "starting issuer: {err}"),
+			Self::Signal(err) => write!(formatter, "waiting for signal: {err}"),
+		}
+	}
+}
+
+impl std::error::Error for RunError {
+	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+		match self {
+			Self::Config(err) => Some(err),
+			Self::Start(err) => Some(err),
+			Self::Signal(err) => Some(err),
+		}
+	}
 }

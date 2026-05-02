@@ -13,4 +13,39 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+# The kit hosts the actual issuer logic. The console is a thin
+# binary wrapper that loads a TOML config, plumbs it into
+# `StartOptions`, pre-mints tokens for each configured user,
+# and waits for SIGINT.
 mockoidc-kit = { path = "../kit" }
+
+# CLI argument parsing. `derive` enables the `#[derive(Parser)]`
+# macro so the argument struct doubles as `--help` output and
+# argument validation. `clap` is the de-facto standard for Rust
+# CLIs; the compile-time hit is acceptable for a binary that
+# rebuilds rarely.
+clap = { version = "4", features = ["derive"] }
+
+# Serde core for deserialising the TOML config file. `derive`
+# enables `#[derive(Deserialize)]` on the config types.
+serde = { version = "1", features = ["derive"] }
+
+# Untyped JSON values for per-user claim bags. The console
+# accepts arbitrary claim shapes via the TOML config so a
+# deployment can mirror whatever claim contract its
+# verifier-under-test expects.
+serde_json = "1"
+
+# TOML parser. `toml` 0.8 is the stable line at the time of
+# writing. We do not need TOML serialisation here, only
+# deserialisation.
+toml = "0.8"
+
+# Tokio async runtime for the binary. The kit pulls its own
+# slice of tokio; the console additionally needs the `signal`
+# feature for `tokio::signal::ctrl_c()`, which lets the binary
+# return cleanly on Ctrl+C rather than relying on the OS to
+# kill the process. `macros` enables `#[tokio::main]` and
+# `rt-multi-thread` provides the worker pool the kit's HTTP
+# server runs on.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
