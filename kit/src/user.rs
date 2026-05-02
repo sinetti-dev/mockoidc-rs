@@ -12,9 +12,19 @@
 //! over standards on key collision: an integration test that needs
 //! to send a deliberately malformed `iss` to exercise a verifier's
 //! rejection path can do so without a back-door API.
+//!
+//! Lifecycle knobs:
+//!
+//! - `.expires_in(Duration)` overrides the default one-hour
+//!   lifetime, so a test can mint a deliberately short-lived
+//!   token (or, combined with `.issued_at`, an already-expired
+//!   one).
+//! - `.issued_at(SystemTime)` overrides the `iat` claim, so a
+//!   test can backdate or forward-date a token without manipulating
+//!   the system clock.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -26,10 +36,11 @@ use crate::server::MockIssuer;
 /// `UserBuilder::audience`.
 const DEFAULT_AUDIENCE: &str = "mockoidc";
 
-/// Default token lifetime in seconds. One hour is a common
-/// access-token default, long enough that no normal test should
-/// hit the `exp` cliff during a single run.
-const DEFAULT_LIFETIME_SECS: u64 = 3600;
+/// Default token lifetime. One hour is a common access-token
+/// default, long enough that no normal test should hit the `exp`
+/// cliff during a single run. Tests can override per-call with
+/// `UserBuilder::expires_in`.
+const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Builder for an ID token. Returned from `MockIssuer::user`.
 /// Borrows the issuer for the duration of the builder so the
@@ -40,6 +51,8 @@ pub struct UserBuilder<'issuer> {
 	issuer: &'issuer MockIssuer,
 	sub: String,
 	audience: String,
+	issued_at: Option<SystemTime>,
+	lifetime: Duration,
 	claims: BTreeMap<String, Value>,
 }
 
@@ -51,6 +64,8 @@ impl<'issuer> UserBuilder<'issuer> {
 			issuer,
 			sub,
 			audience: DEFAULT_AUDIENCE.to_string(),
+			issued_at: None,
+			lifetime: DEFAULT_LIFETIME,
 			claims: BTreeMap::new(),
 		}
 	}
@@ -59,6 +74,32 @@ impl<'issuer> UserBuilder<'issuer> {
 	#[must_use]
 	pub fn audience(mut self, audience: impl Into<String>) -> Self {
 		self.audience = audience.into();
+		self
+	}
+
+	/// Sets the token's lifetime—the duration between `iat`
+	/// and `exp`. Defaults to one hour.
+	///
+	/// A duration of zero is allowed and produces a token whose
+	/// `exp` equals `iat`, which jsonwebtoken's default
+	/// `Validation` treats as expired (the boundary is
+	/// inclusive). Combined with a backdated
+	/// `.issued_at`, this is the natural way to exercise a
+	/// verifier's expiry-rejection path.
+	#[must_use]
+	pub fn expires_in(mut self, lifetime: Duration) -> Self {
+		self.lifetime = lifetime;
+		self
+	}
+
+	/// Sets the `iat` claim explicitly. Defaults to
+	/// `SystemTime::now()` evaluated at mint time, not at
+	/// builder construction time, so a test that builds a
+	/// `UserBuilder` and waits before minting still gets a
+	/// fresh `iat` unless this knob is used.
+	#[must_use]
+	pub fn issued_at(mut self, issued_at: SystemTime) -> Self {
+		self.issued_at = Some(issued_at);
 		self
 	}
 
@@ -85,21 +126,28 @@ impl<'issuer> UserBuilder<'issuer> {
 	///
 	/// Standard claims (`iss`, `sub`, `aud`, `iat`, `exp`) are
 	/// populated here; `iss` from the issuer URL, `iat` from
-	/// the system clock. Custom claims set via `claim` win over
+	/// `.issued_at` (or the system clock if unset), `exp` from
+	/// `iat + lifetime`. Custom claims set via `claim` win over
 	/// standards on key collision (see module docstring).
 	///
 	/// # Panics
 	///
-	/// Panics if the system clock is set before the UNIX
-	/// epoch, or if signing fails. Both are conditions a test
-	/// environment should never hit; recovering would only
-	/// obscure the underlying problem.
+	/// Panics if `issued_at` is set to a `SystemTime` before
+	/// the UNIX epoch, or if signing fails. Both are conditions
+	/// a test environment should never hit; recovering would
+	/// only obscure the underlying problem.
 	#[must_use]
 	pub fn mint_id_token(self) -> String {
-		let now = SystemTime::now()
+		let issued_at = self.issued_at.unwrap_or_else(SystemTime::now);
+		let issued_at_secs = issued_at
 			.duration_since(UNIX_EPOCH)
-			.expect("system clock is post-epoch")
+			.expect("issued_at is post-epoch")
 			.as_secs();
+		// `saturating_add` clamps at `u64::MAX` rather than
+		// wrapping if a test passes a pathologically large
+		// `lifetime`. Tests using sane durations never see this
+		// branch; it just keeps the math defined.
+		let expires_at_secs = issued_at_secs.saturating_add(self.lifetime.as_secs());
 
 		// Layer the payload: standards first, then custom
 		// claims. `BTreeMap::insert` returns the previous
@@ -110,11 +158,8 @@ impl<'issuer> UserBuilder<'issuer> {
 		payload.insert("iss".to_string(), Value::String(self.issuer.issuer()));
 		payload.insert("sub".to_string(), Value::String(self.sub));
 		payload.insert("aud".to_string(), Value::String(self.audience));
-		payload.insert("iat".to_string(), Value::Number(now.into()));
-		payload.insert(
-			"exp".to_string(),
-			Value::Number((now + DEFAULT_LIFETIME_SECS).into()),
-		);
+		payload.insert("iat".to_string(), Value::Number(issued_at_secs.into()));
+		payload.insert("exp".to_string(), Value::Number(expires_at_secs.into()));
 		for (key, value) in self.claims {
 			payload.insert(key, value);
 		}
