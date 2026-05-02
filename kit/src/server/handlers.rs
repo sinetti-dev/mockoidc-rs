@@ -11,9 +11,11 @@
 //! helpers specific to userinfo's response shape (like
 //! `JWT_ONLY_CLAIMS` and `strip_jwt_only_claims`) live here.
 
-use axum::extract::State;
+use axum::extract::rejection::FormRejection;
+use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{AppState, HandlerError, extract_bearer};
@@ -79,7 +81,21 @@ pub(super) async fn jwks(State(state): State<AppState>) -> Json<Value> {
 	Json(state.signer.jwks())
 }
 
-/// Serves the userinfo document for a valid bearer.
+/// Body schema for `POST /userinfo` per RFC 6750 §2.2: a
+/// form-encoded request body with an `access_token` parameter
+/// carrying the bearer. Both fields are optional at this layer
+/// because the token may instead arrive in the `Authorization`
+/// header; see `userinfo_post` for the priority rules.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct UserinfoForm {
+	access_token: Option<String>,
+}
+
+/// Serves the userinfo document for a valid bearer (GET).
+///
+/// OIDC Core 1.0 §5.3 mandates support for both GET and POST;
+/// this handler is the GET path. Bearer extraction is
+/// header-only here because GET has no body.
 ///
 /// Returns 401 with a `WWW-Authenticate: Bearer` challenge
 /// header (per RFC 6750 §3) for any of:
@@ -90,17 +106,56 @@ pub(super) async fn jwks(State(state): State<AppState>) -> Json<Value> {
 /// On success returns the token's claims as JSON, with
 /// `JWT_ONLY_CLAIMS` removed. Audience is not validated here;
 /// see `Signer::verify` for the rationale.
-pub(super) async fn userinfo(
+pub(super) async fn userinfo_get(
 	State(state): State<AppState>,
 	headers: HeaderMap,
 ) -> Result<Json<Value>, HandlerError> {
 	let token = extract_bearer(&headers).ok_or(HandlerError::Unauthorized)?;
+	verify_and_strip(&state, token).map(Json)
+}
+
+/// Serves the userinfo document for a valid bearer (POST).
+///
+/// OIDC Core 1.0 §5.3 + RFC 6750 §2.2 allow the bearer to
+/// arrive either in the `Authorization` header or in a
+/// form-encoded body parameter named `access_token`. We
+/// accept both, with the header taking precedence when both
+/// are present (matching RFC 6750's recommendation that
+/// clients use exactly one transmission method per request,
+/// but the spec requires the server to handle either).
+///
+/// `Result<Form<…>, FormRejection>` keeps this handler
+/// resilient to requests without a form body (POST with the
+/// bearer in the header, no `Content-Type`): when form
+/// extraction fails the rejection is captured rather than
+/// propagated, and we fall through to the header path. axum
+/// does not implement `OptionalFromRequest` for `Form`, so
+/// `Option<Form<…>>` would not compile—the `Result` wrapper
+/// is the supported way to make a body extractor optional.
+pub(super) async fn userinfo_post(
+	State(state): State<AppState>,
+	headers: HeaderMap,
+	form: Result<Form<UserinfoForm>, FormRejection>,
+) -> Result<Json<Value>, HandlerError> {
+	let token = extract_bearer(&headers)
+		.map(str::to_owned)
+		.or_else(|| form.ok().and_then(|Form(body)| body.access_token))
+		.ok_or(HandlerError::Unauthorized)?;
+	verify_and_strip(&state, &token).map(Json)
+}
+
+/// Verifies a bearer against the issuer's signing key and
+/// returns its claims with the JWT-lifecycle claims stripped.
+/// Shared by `userinfo_get` and `userinfo_post` so the two
+/// methods cannot diverge on what counts as a valid token or
+/// what the response shape looks like.
+fn verify_and_strip(state: &AppState, token: &str) -> Result<Value, HandlerError> {
 	let mut claims = state
 		.signer
 		.verify(token, &state.issuer_url)
 		.map_err(|_| HandlerError::Unauthorized)?;
 	strip_jwt_only_claims(&mut claims);
-	Ok(Json(claims))
+	Ok(claims)
 }
 
 /// Removes `JWT_ONLY_CLAIMS` from a JSON object in place. Does

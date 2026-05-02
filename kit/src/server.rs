@@ -110,7 +110,10 @@ fn router(state: AppState) -> Router {
 			get(handlers::discovery),
 		)
 		.route("/jwks", get(handlers::jwks))
-		.route("/userinfo", get(handlers::userinfo))
+		.route(
+			"/userinfo",
+			get(handlers::userinfo_get).post(handlers::userinfo_post),
+		)
 		// `/authorize` and `/token` are 501 placeholders that
 		// exist solely so the discovery-advertised URLs
 		// resolve. See `handlers::authorize` /

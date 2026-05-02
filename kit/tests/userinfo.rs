@@ -158,3 +158,88 @@ async fn userinfo_returns_claims_for_valid_bearer() {
 	assert!(claims.get("exp").is_none(), "exp stripped from userinfo");
 	assert!(claims.get("iat").is_none(), "iat stripped from userinfo");
 }
+
+/// `POST /userinfo` with the bearer in the `Authorization`
+/// header behaves like the GET happy path. OIDC Core 1.0 §5.3
+/// mandates support for both methods; this test pins POST
+/// behaviour so a future refactor that accidentally limits
+/// userinfo to GET-only fails loudly here.
+#[tokio::test]
+async fn userinfo_post_with_authorization_header_returns_claims() {
+	let issuer = MockIssuer::start().await.expect("start issuer");
+	let token = issuer
+		.user("alice")
+		.claim("email", "alice@example.com")
+		.mint_id_token();
+
+	let client = reqwest::Client::new();
+	let response = client
+		.post(format!("{}/userinfo", issuer.issuer()))
+		.bearer_auth(&token)
+		.send()
+		.await
+		.expect("post userinfo");
+
+	assert_eq!(response.status(), StatusCode::OK);
+	let claims: Value = response.json().await.expect("parse userinfo json");
+	assert_eq!(claims["sub"], "alice");
+	assert_eq!(claims["email"], "alice@example.com");
+}
+
+/// `POST /userinfo` with the bearer in a form-encoded body
+/// (`access_token=...`) behaves like the GET happy path. This
+/// is the RFC 6750 §2.2 transmission method—useful for
+/// clients that cannot, or prefer not to, set the
+/// `Authorization` header (e.g. some XHR pipelines, certain
+/// load-test tools).
+#[tokio::test]
+async fn userinfo_post_with_form_body_access_token_returns_claims() {
+	let issuer = MockIssuer::start().await.expect("start issuer");
+	let token = issuer
+		.user("alice")
+		.claim("email", "alice@example.com")
+		.mint_id_token();
+
+	let client = reqwest::Client::new();
+	let response = client
+		.post(format!("{}/userinfo", issuer.issuer()))
+		.form(&[("access_token", token.as_str())])
+		.send()
+		.await
+		.expect("post userinfo");
+
+	assert_eq!(response.status(), StatusCode::OK);
+	let claims: Value = response.json().await.expect("parse userinfo json");
+	assert_eq!(claims["sub"], "alice");
+	assert_eq!(claims["email"], "alice@example.com");
+}
+
+/// `POST /userinfo` with neither an `Authorization` header nor
+/// an `access_token` form parameter is the same failure mode
+/// as a GET without a bearer: 401 with the
+/// `WWW-Authenticate: Bearer` challenge. Pins the contract that
+/// adding the POST path did not introduce an authentication
+/// hole.
+#[tokio::test]
+async fn userinfo_post_without_token_returns_401() {
+	let issuer = MockIssuer::start().await.expect("start issuer");
+	let client = reqwest::Client::new();
+
+	let response = client
+		.post(format!("{}/userinfo", issuer.issuer()))
+		.send()
+		.await
+		.expect("post userinfo");
+
+	assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+	let challenge = response
+		.headers()
+		.get("www-authenticate")
+		.expect("WWW-Authenticate header present on 401")
+		.to_str()
+		.expect("WWW-Authenticate header is ASCII");
+	assert!(
+		challenge.starts_with("Bearer"),
+		"WWW-Authenticate uses the Bearer scheme: {challenge}",
+	);
+}
