@@ -181,7 +181,7 @@ impl MockIssuer {
 	/// fails. Returns `StartError::Io` if binding to
 	/// `options.listen` fails.
 	pub async fn start_with(options: StartOptions) -> Result<Self, StartError> {
-		let signer = Arc::new(Signer::new()?);
+		let signer = Arc::new(Signer::new().await?);
 
 		// Bind to the requested address. `local_addr()` returns
 		// the actual bound port, which we use to derive the

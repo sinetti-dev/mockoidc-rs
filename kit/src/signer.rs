@@ -105,7 +105,31 @@ impl Signer {
 	/// verification key (built from the public modulus and
 	/// exponent), and the public JWK (JSON for the JWKS
 	/// endpoint).
-	pub(crate) fn new() -> Result<Self, SignerError> {
+	///
+	/// Async because keypair generation is CPU-bound and
+	/// typically takes 50-200 ms on modern hardware—long
+	/// enough to noticeably stall a single-threaded executor.
+	/// We offload it to the tokio blocking pool via
+	/// `spawn_blocking` so the caller's runtime stays
+	/// responsive during startup.
+	pub(crate) async fn new() -> Result<Self, SignerError> {
+		// `spawn_blocking` returns a `JoinHandle` whose
+		// `JoinError` only fires if the task panics or is
+		// cancelled. Keypair generation never panics in
+		// practice (the only failure modes are propagated as
+		// `SignerError`), so we surface a `JoinError` as a
+		// panic message rather than threading it through
+		// `SignerError`.
+		tokio::task::spawn_blocking(Self::generate_blocking)
+			.await
+			.expect("rsa keygen task did not panic")
+	}
+
+	/// Synchronous body of `new`. Lifted out of the async
+	/// wrapper so it can be called from `spawn_blocking`
+	/// without inheriting the async context. Exists only as
+	/// the body the blocking pool runs.
+	fn generate_blocking() -> Result<Self, SignerError> {
 		// `rand::thread_rng()` from rand 0.8 satisfies `rsa`
 		// 0.9's `CryptoRngCore` bound via the shared `rand_core`
 		// 0.6.
