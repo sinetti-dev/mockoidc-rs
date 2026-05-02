@@ -30,17 +30,18 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::server::MockIssuer;
+use crate::signer::Signer;
 
 /// Default `aud` claim. Generic enough to be unsurprising in any
 /// test context; tests that need a specific audience override via
 /// `UserBuilder::audience`.
-const DEFAULT_AUDIENCE: &str = "mockoidc";
+pub(crate) const DEFAULT_AUDIENCE: &str = "mockoidc";
 
 /// Default token lifetime. One hour is a common access-token
 /// default, long enough that no normal test should hit the `exp`
 /// cliff during a single run. Tests can override per-call with
 /// `UserBuilder::expires_in`.
-const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
+pub(crate) const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Builder for an ID token. Returned from `MockIssuer::user`.
 /// Borrows the issuer for the duration of the builder so the
@@ -138,41 +139,77 @@ impl<'issuer> UserBuilder<'issuer> {
 	/// only obscure the underlying problem.
 	#[must_use]
 	pub fn mint_id_token(self) -> String {
-		let issued_at = self.issued_at.unwrap_or_else(SystemTime::now);
-		let issued_at_secs = issued_at
-			.duration_since(UNIX_EPOCH)
-			.expect("issued_at is post-epoch")
-			.as_secs();
-		// `saturating_add` clamps at `u64::MAX` rather than
-		// wrapping if a test passes a pathologically large
-		// `lifetime`. Tests using sane durations never see this
-		// branch; it just keeps the math defined.
-		let expires_at_secs = issued_at_secs.saturating_add(self.lifetime.as_secs());
-
-		// Layer the payload: standards first, then custom
-		// claims. `BTreeMap::insert` returns the previous
-		// value (which we ignore), so subsequent inserts of
-		// the same key overwrite. That is exactly the "custom
-		// claims win" semantics promised in the docstring.
-		let mut payload: BTreeMap<String, Value> = BTreeMap::new();
-		payload.insert("iss".to_string(), Value::String(self.issuer.issuer()));
-		payload.insert("sub".to_string(), Value::String(self.sub));
-		payload.insert("aud".to_string(), Value::String(self.audience));
-		payload.insert("iat".to_string(), Value::Number(issued_at_secs.into()));
-		payload.insert("exp".to_string(), Value::Number(expires_at_secs.into()));
-		for (key, value) in self.claims {
-			payload.insert(key, value);
-		}
-
-		// `serde_json::Map` and `BTreeMap` differ in their
-		// internal representation; we collect into the JSON
-		// object form here so `Signer::sign` receives a
-		// `Value::Object` and not a generic map type that
-		// would round-trip through `to_value`.
-		let claims = Value::Object(payload.into_iter().collect());
-		self.issuer
-			.signer()
-			.sign(&claims)
-			.expect("signing the id token succeeds")
+		let spec = TokenSpec {
+			sub: self.sub,
+			audience: self.audience,
+			issued_at: self.issued_at.unwrap_or_else(SystemTime::now),
+			lifetime: self.lifetime,
+			claims: self.claims,
+		};
+		mint_id_token(self.issuer.signer(), &self.issuer.issuer(), spec)
 	}
+}
+
+/// Everything the token-builder needs to know about the user.
+/// Bundles the per-token state so `mint_id_token` stays at three
+/// arguments (signer, issuer URL, spec) and the
+/// caller-controlled fields all sit in one place. The fields
+/// match the `UserBuilder` knobs one-for-one so a future
+/// `/mint` request body can be built from a `TokenSpec` without
+/// translation work.
+pub(crate) struct TokenSpec {
+	pub(crate) sub: String,
+	pub(crate) audience: String,
+	pub(crate) issued_at: SystemTime,
+	pub(crate) lifetime: Duration,
+	pub(crate) claims: BTreeMap<String, Value>,
+}
+
+/// Builds and signs an ID token. Shared by `UserBuilder::mint_id_token`
+/// (the embedded test entry point) and the server's `/mint` handler
+/// (the over-the-wire admin entry point used by non-Rust test
+/// clients), so the two paths can never diverge on which standard
+/// claims are emitted or how custom claims are layered.
+///
+/// # Panics
+///
+/// Panics if `spec.issued_at` precedes the UNIX epoch, or if
+/// the signer rejects the payload. Both indicate a programmer
+/// error rather than a runtime condition tests should recover
+/// from; a `Result` return would only push that judgement onto
+/// every caller.
+pub(crate) fn mint_id_token(signer: &Signer, issuer_url: &str, spec: TokenSpec) -> String {
+	let issued_at_secs = spec
+		.issued_at
+		.duration_since(UNIX_EPOCH)
+		.expect("issued_at is post-epoch")
+		.as_secs();
+	// `saturating_add` clamps at `u64::MAX` rather than wrapping
+	// if a caller passes a pathologically large `lifetime`. Sane
+	// durations never see this branch; it just keeps the math
+	// defined.
+	let expires_at_secs = issued_at_secs.saturating_add(spec.lifetime.as_secs());
+
+	// Layer the payload: standards first, then custom claims.
+	// `BTreeMap::insert` returns the previous value (which we
+	// ignore), so subsequent inserts of the same key overwrite.
+	// That is the "custom claims win" semantics promised in the
+	// `UserBuilder` module docstring and mirrored on the
+	// `/mint` endpoint.
+	let mut payload: BTreeMap<String, Value> = BTreeMap::new();
+	payload.insert("iss".to_string(), Value::String(issuer_url.to_string()));
+	payload.insert("sub".to_string(), Value::String(spec.sub));
+	payload.insert("aud".to_string(), Value::String(spec.audience));
+	payload.insert("iat".to_string(), Value::Number(issued_at_secs.into()));
+	payload.insert("exp".to_string(), Value::Number(expires_at_secs.into()));
+	for (key, value) in spec.claims {
+		payload.insert(key, value);
+	}
+
+	// `serde_json::Map` and `BTreeMap` differ in their internal
+	// representation; we collect into the JSON object form here
+	// so `Signer::sign` receives a `Value::Object` and not a
+	// generic map type that would round-trip through `to_value`.
+	let claims = Value::Object(payload.into_iter().collect());
+	signer.sign(&claims).expect("signing the id token succeeds")
 }

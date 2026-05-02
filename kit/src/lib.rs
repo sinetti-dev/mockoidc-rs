@@ -46,6 +46,6 @@ mod server;
 mod signer;
 mod user;
 
-pub use server::{MockIssuer, StartError};
+pub use server::{MockIssuer, StartError, StartOptions};
 pub use signer::SignerError;
 pub use user::UserBuilder;

@@ -1,7 +1,7 @@
 //! HTTP server for the mock issuer.
 //!
-//! Boots an axum app on `127.0.0.1:0` (ephemeral port) and exposes
-//! the read-only surface of `OpenID` Connect Core/Discovery 1.0:
+//! Boots an axum app and exposes the read-only surface of
+//! `OpenID` Connect Core/Discovery 1.0:
 //!
 //! - `/.well-known/openid-configuration`—the discovery document
 //! - `/jwks`—the JSON Web Key Set advertised by discovery
@@ -9,35 +9,63 @@
 //!   JSON, with JWT-only claims (`iss`, `aud`, `exp`, `iat`,
 //!   `nbf`, `jti`) stripped
 //!
-//! `/token` is not implemented. The kit is built around minting
-//! tokens directly through the builder API rather than serving
-//! them via authorisation flows.
+//! Plus one non-spec admin endpoint, registered only when the
+//! caller supplies an `admin_secret` via `StartOptions`:
 //!
-//! The server runs on a tokio task spawned by `MockIssuer::start()`.
-//! The task is owned by the `MockIssuer` and aborted on drop, so a
-//! test that lets the issuer go out of scope at end-of-scope leaks
-//! nothing—no lingering ports, no detached tasks.
+//! - `POST /mint`—admin-bearer-protected; takes a JSON request
+//!   describing a subject, audience, lifetime, and arbitrary
+//!   claims, and returns a freshly signed JWT. Intended for
+//!   non-Rust test clients that cannot call the kit's
+//!   `UserBuilder` directly.
 //!
-//! Listening on `127.0.0.1` (not `0.0.0.0`) is deliberate: the mock
-//! should never be reachable from outside the host. Its tokens are
-//! deterministic, its key material is in-memory only, and any
-//! external party able to connect to it would by definition have
-//! access to a signing oracle for arbitrary claims.
+//! `/token`, `/authorize`, `end_session_endpoint`, and refresh
+//! flows are not implemented. Tokens are minted directly through
+//! the builder API or `/mint`, never redeemed from an
+//! authorisation code.
+//!
+//! Bind address: `MockIssuer::start()` binds to a loopback
+//! ephemeral port (`127.0.0.1:0`) suitable for in-process tests.
+//! `MockIssuer::start_with(StartOptions)` accepts any
+//! `SocketAddr`, including `0.0.0.0:9090` for sidecar
+//! deployments where the mock is reachable across a container
+//! network.
+//!
+//! Issuer URL: defaults to `http://{bound-addr}`, which is what
+//! a discovery consumer on the same host expects. Callers in
+//! container networks override via `StartOptions::issuer_url` so
+//! discovery advertises the externally reachable URL (e.g.
+//! `http://mockoidc:9090`) rather than the internal bind
+//! address (e.g. `http://0.0.0.0:9090`, which is not a routable
+//! address).
+//!
+//! The server runs on a tokio task spawned by `start*()`. The
+//! task is owned by the `MockIssuer` and aborted on drop, so a
+//! test that lets the issuer go out of scope at end-of-scope
+//! leaks nothing—no lingering ports, no detached tasks.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Json;
-use axum::routing::get;
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::signer::{Signer, SignerError};
-use crate::user::UserBuilder;
+use crate::user::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, TokenSpec, UserBuilder, mint_id_token};
+
+/// Default loopback bind address. An ephemeral port (`:0`) lets
+/// concurrent in-process tests run without colliding on a fixed
+/// port.
+const DEFAULT_LISTEN: SocketAddr =
+	SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
 
 /// A running mock OIDC issuer.
 ///
@@ -94,22 +122,96 @@ impl From<SignerError> for StartError {
 	}
 }
 
-/// Internal axum app state. Handlers need both the signer (to
-/// publish the JWKS) and the issuer URL (to embed as absolute URLs
-/// in the discovery document). We bundle them in a single `Clone`
-/// struct rather than register two separate state extractors so
-/// handler signatures stay one-extractor-wide.
+/// Knobs that control how an issuer is brought up.
+///
+/// Constructed via `StartOptions::default()` (loopback ephemeral
+/// port, auto-derived issuer URL, no admin endpoint) and then
+/// overridden field-by-field. Marked `#[non_exhaustive]` so
+/// future fields can be added without breaking external callers
+/// who construct via `..Default::default()`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct StartOptions {
+	/// Address the HTTP server binds to. `127.0.0.1:0` (the
+	/// default) gives a loopback ephemeral port suitable for
+	/// in-process tests; `0.0.0.0:9090` (or similar) is the
+	/// natural choice when the mock runs as a sidecar
+	/// container reachable across a network.
+	pub listen: SocketAddr,
+
+	/// Externally advertised issuer URL. When `None` the
+	/// issuer URL is derived from the bound address as
+	/// `http://{addr}`, which is the right answer for
+	/// loopback tests but wrong for sidecar deployments
+	/// (`0.0.0.0` is not routable). Containers and sidecars
+	/// should set this explicitly to whatever URL clients use
+	/// to reach the mock.
+	pub issuer_url: Option<String>,
+
+	/// Bearer secret protecting `POST /mint`. When `None` the
+	/// `/mint` route is not registered at all (every request
+	/// gets a 404), so an issuer brought up without an admin
+	/// secret cannot accidentally expose the minting oracle.
+	/// Setting this is the only way to enable the endpoint.
+	pub admin_secret: Option<String>,
+}
+
+impl Default for StartOptions {
+	fn default() -> Self {
+		Self {
+			listen: DEFAULT_LISTEN,
+			issuer_url: None,
+			admin_secret: None,
+		}
+	}
+}
+
+impl StartOptions {
+	/// Overrides the bind address. The default is a loopback
+	/// ephemeral port; sidecar deployments typically pass
+	/// something like `"0.0.0.0:9090".parse()?`.
+	#[must_use]
+	pub fn with_listen(mut self, listen: SocketAddr) -> Self {
+		self.listen = listen;
+		self
+	}
+
+	/// Overrides the externally advertised issuer URL.
+	/// Required when the bind address is not how clients
+	/// reach the mock (e.g. `0.0.0.0` is not routable).
+	#[must_use]
+	pub fn with_issuer_url(mut self, issuer_url: impl Into<String>) -> Self {
+		self.issuer_url = Some(issuer_url.into());
+		self
+	}
+
+	/// Sets the admin secret guarding `POST /mint` and
+	/// thereby enables the route. Without this, `/mint`
+	/// returns 404 to every request.
+	#[must_use]
+	pub fn with_admin_secret(mut self, admin_secret: impl Into<String>) -> Self {
+		self.admin_secret = Some(admin_secret.into());
+		self
+	}
+}
+
+/// Internal axum app state. Handlers need the signer (to publish
+/// the JWKS and sign minted tokens), the issuer URL (to embed in
+/// discovery and as the `iss` claim), and—if configured—the
+/// admin secret guarding `/mint`. Bundled into one `Clone` struct
+/// so handler signatures stay one-extractor-wide.
 #[derive(Clone)]
 struct AppState {
 	signer: Arc<Signer>,
 	issuer_url: String,
+	admin_secret: Option<String>,
 }
 
 impl MockIssuer {
-	/// Boots a fresh issuer on an ephemeral loopback port. Returns
-	/// once the listener is bound and the background server task
-	/// is spawned, so the next HTTP fetch is guaranteed not to
-	/// race the listener.
+	/// Boots a fresh issuer on an ephemeral loopback port with
+	/// default options. Equivalent to
+	/// `start_with(StartOptions::default())`. The most common
+	/// entry point for in-process integration tests.
 	///
 	/// # Errors
 	///
@@ -119,18 +221,37 @@ impl MockIssuer {
 	/// (ephemeral ports exhausted, or the loopback interface is
 	/// down).
 	pub async fn start() -> Result<Self, StartError> {
+		Self::start_with(StartOptions::default()).await
+	}
+
+	/// Boots a fresh issuer with explicit options. See
+	/// `StartOptions` for the available knobs.
+	///
+	/// Returns once the listener is bound and the background
+	/// server task is spawned, so the next HTTP fetch is
+	/// guaranteed not to race the listener.
+	///
+	/// # Errors
+	///
+	/// Returns `StartError::Signer` if RSA keypair generation
+	/// fails. Returns `StartError::Io` if binding to
+	/// `options.listen` fails.
+	pub async fn start_with(options: StartOptions) -> Result<Self, StartError> {
 		let signer = Arc::new(Signer::new()?);
 
-		// Bind to an OS-assigned ephemeral port so concurrent
-		// tests never collide. `local_addr()` returns the actual
-		// bound port, which is what we embed in the issuer URL.
-		let listener = TcpListener::bind("127.0.0.1:0").await?;
+		// Bind to the requested address. `local_addr()` returns
+		// the actual bound port, which we use to derive the
+		// default issuer URL when the caller did not supply one.
+		let listener = TcpListener::bind(options.listen).await?;
 		let addr = listener.local_addr()?;
-		let issuer_url = format!("http://{addr}");
+		let issuer_url = options
+			.issuer_url
+			.unwrap_or_else(|| format!("http://{addr}"));
 
 		let state = AppState {
 			signer: Arc::clone(&signer),
 			issuer_url: issuer_url.clone(),
+			admin_secret: options.admin_secret,
 		};
 		let app = router(state);
 
@@ -190,15 +311,20 @@ impl Drop for MockIssuer {
 	}
 }
 
-/// Builds the axum router. Exposed as a free function rather than
-/// an `MockIssuer` method so it can be unit-tested without booting
-/// a listener (future slice).
+/// Builds the axum router. Registers the OIDC routes
+/// unconditionally; registers `/mint` only when an admin secret
+/// is configured, so an issuer brought up without
+/// `admin_secret` cannot accidentally expose the minting
+/// oracle.
 fn router(state: AppState) -> Router {
-	Router::new()
+	let mut router = Router::<AppState>::new()
 		.route("/.well-known/openid-configuration", get(discovery))
 		.route("/jwks", get(jwks))
-		.route("/userinfo", get(userinfo))
-		.with_state(state)
+		.route("/userinfo", get(userinfo));
+	if state.admin_secret.is_some() {
+		router = router.route("/mint", post(mint));
+	}
+	router.with_state(state)
 }
 
 /// Serves the discovery document. Every URL is absolute and rooted
@@ -280,4 +406,71 @@ fn strip_jwt_only_claims(value: &mut Value) {
 			object.remove(*claim);
 		}
 	}
+}
+
+/// Body schema for `POST /mint`. Every field except `sub` is
+/// optional; serde defaults handle the missing-field cases so a
+/// minimal request is just `{"sub":"alice"}`.
+///
+/// `expires_in_secs` is named explicitly (rather than carrying a
+/// `Duration`) because JSON has no native duration type and a
+/// number-of-seconds field is the convention OAuth and OIDC use
+/// for `expires_in`.
+#[derive(Debug, Deserialize)]
+struct MintRequest {
+	sub: String,
+	#[serde(default)]
+	audience: Option<String>,
+	#[serde(default)]
+	expires_in_secs: Option<u64>,
+	#[serde(default)]
+	claims: BTreeMap<String, Value>,
+}
+
+/// Response body for `POST /mint`. A single string field rather
+/// than a bare string so the response is a JSON object and can be
+/// extended later (e.g. with a `kid` or `expires_at` field)
+/// without breaking clients that decode by JSON shape.
+#[derive(Debug, Serialize)]
+struct MintResponse {
+	token: String,
+}
+
+/// Mints a freshly signed JWT for non-Rust test clients.
+///
+/// Returns 404 if the issuer was started without an
+/// `admin_secret` (the route is not registered in that case;
+/// this branch is defensive and exists so the type system can
+/// guarantee the handler never runs without a configured
+/// secret). Returns 401 if the request is missing a bearer or
+/// the bearer does not match the configured admin secret. On
+/// success returns 200 with `{"token": "..."}`. Body parsing
+/// failures are handled by axum's default `Json` rejection,
+/// which produces a 422 (or 400, depending on axum version) and
+/// never reaches this function.
+async fn mint(
+	State(state): State<AppState>,
+	headers: HeaderMap,
+	Json(request): Json<MintRequest>,
+) -> Result<Json<MintResponse>, StatusCode> {
+	let admin_secret = state.admin_secret.as_deref().ok_or(StatusCode::NOT_FOUND)?;
+	let bearer = extract_bearer(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+	if bearer != admin_secret {
+		return Err(StatusCode::UNAUTHORIZED);
+	}
+
+	let spec = TokenSpec {
+		sub: request.sub,
+		audience: request
+			.audience
+			.unwrap_or_else(|| DEFAULT_AUDIENCE.to_string()),
+		issued_at: SystemTime::now(),
+		lifetime: request
+			.expires_in_secs
+			.map_or(DEFAULT_LIFETIME, Duration::from_secs),
+		claims: request.claims,
+	};
+	let token = mint_id_token(&state.signer, &state.issuer_url, spec);
+
+	Ok(Json(MintResponse { token }))
 }
