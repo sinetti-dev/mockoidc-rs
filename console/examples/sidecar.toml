@@ -1,0 +1,37 @@
+# Minimal sidecar configuration.
+#
+# Run with:
+#
+#   cargo run -p mockoidc-console -- --config console/examples/sidecar.toml
+#
+# Tokens for every `[[users]]` entry are pre-minted at startup
+# and printed to stderr. The `/mint` admin endpoint is not
+# enabled because `admin_secret` is unset; see
+# `sidecar-with-mint.toml` for that variant.
+
+# Bind address. `127.0.0.1:9090` for local development;
+# `0.0.0.0:9090` (with `issuer_url` set) for container
+# deployments.
+listen = "127.0.0.1:9090"
+
+# Default `aud` claim for pre-minted tokens. Override this if
+# your service-under-test strict-matches a specific audience.
+audience = "mockoidc"
+
+[[users]]
+sub = "alice"
+
+[users.claims]
+email = "alice@example.com"
+email_verified = true
+name = "Alice Example"
+groups = ["admins", "engineers"]
+
+[[users]]
+sub = "bob"
+
+[users.claims]
+email = "bob@example.com"
+email_verified = true
+name = "Bob Example"
+groups = ["engineers"]

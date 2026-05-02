@@ -1,0 +1,31 @@
+# Sidecar configuration with the `/mint` admin endpoint
+# enabled.
+#
+# Run with:
+#
+#   cargo run -p mockoidc-console -- --config console/examples/sidecar-with-mint.toml
+#
+# Then mint a token from any HTTP client:
+#
+#   curl -X POST http://127.0.0.1:9090/mint \
+#       -H 'Authorization: Bearer change-me' \
+#       -H 'Content-Type: application/json' \
+#       -d '{"sub":"runtime-user","claims":{"email":"runtime@example.com"}}'
+#
+# The endpoint is intentionally bearer-gated. The
+# `admin_secret` shipped here is a placeholder—rotate it for
+# any deployment that is reachable beyond a local laptop.
+
+listen = "127.0.0.1:9090"
+audience = "mockoidc"
+
+# Bearer secret for `POST /mint`. Setting this enables the
+# route; without it, every `/mint` request returns 404.
+admin_secret = "change-me"
+
+[[users]]
+sub = "alice"
+
+[users.claims]
+email = "alice@example.com"
+groups = ["admins"]

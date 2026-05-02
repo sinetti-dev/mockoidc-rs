@@ -1,13 +1,163 @@
 # mockoidc-rs
 
-Lightweight OIDC issuer for Rust integration tests. Cargo workspace.
+A lightweight OIDC issuer for Rust integration tests. Targets the read-only surface of the `OpenID` Connect Core/Discovery 1.0 spec (`/.well-known/openid-configuration`, JWKS, `/userinfo`) plus an admin-gated `/mint` endpoint for non-Rust test clients.
 
-## Crates
+The project ships as a Cargo workspace with two crates:
 
-| Path | Package | Purpose |
-|---|---|---|
-| `kit/` | `mockoidc-kit` | Library API. Embed in a tokio test, get a runnable issuer. |
-| `console/` | `mockoidc-console` | Binary `mockoidc`. Standalone issuer for sidecar / container test deployments. |
+| Path       | Package            | Purpose                                                                            |
+|---         |---                 |---                                                                                 |
+| `kit/`     | `mockoidc-kit`     | Library API. Embed in a tokio test, get a runnable issuer.                         |
+| `console/` | `mockoidc-console` | Binary `mockoidc`. Standalone issuer for sidecar / container test deployments.     |
+
+## Embedded usage (Rust integration tests)
+
+```rust
+use mockoidc_kit::MockIssuer;
+use serde_json::json;
+
+#[tokio::test]
+async fn my_service_accepts_oidc_tokens() {
+    let issuer = MockIssuer::start().await.unwrap();
+
+    let token = issuer
+        .user("alice")
+        .claim("email", "alice@example.com")
+        .claim("groups", json!(["admins"]))
+        .mint_id_token();
+
+    // Point your service-under-test at `issuer.issuer()` and send
+    // the bearer in the `Authorization` header.
+    // Verify the token round-trips through the issuer's JWKS.
+}
+```
+
+A more complete walkthrough lives in [`kit/examples/embedded.rs`](kit/examples/embedded.rs); run it with `cargo run -p mockoidc-kit --example embedded`.
+
+### Token lifecycle knobs
+
+```rust
+use std::time::{Duration, SystemTime};
+
+let expired = issuer
+    .user("alice")
+    .issued_at(SystemTime::now() - Duration::from_secs(7200))
+    .expires_in(Duration::from_secs(3600))
+    .mint_id_token();
+```
+
+`expires_in` and `issued_at` cover both the short-lifetime testing case and the already-expired rejection-path case.
+
+### Custom issuer URL
+
+```rust
+use mockoidc_kit::{MockIssuer, StartOptions};
+
+let issuer = MockIssuer::start_with(
+    StartOptions::default().with_issuer_url("http://mockoidc:9090"),
+)
+.await
+.unwrap();
+```
+
+Required when the bind address is not how clients reach the mock (e.g. the mock binds to `0.0.0.0` inside a container but is reached as `http://mockoidc:9090` over the container network).
+
+## Sidecar usage (standalone binary)
+
+Build:
+
+```sh
+cargo build --release -p mockoidc-console
+```
+
+Run with a TOML config:
+
+```sh
+target/release/mockoidc --config examples/sidecar.toml
+```
+
+Minimal config (see [`examples/sidecar.toml`](console/examples/sidecar.toml)):
+
+```toml
+listen = "127.0.0.1:9090"
+
+[[users]]
+sub = "alice"
+
+[users.claims]
+email = "alice@example.com"
+groups = ["admins"]
+```
+
+The binary logs each user's pre-minted token to stderr at startup so non-Rust test clients can grab them without speaking the kit's Rust API:
+
+```text
+mockoidc: listening on 127.0.0.1:9090
+mockoidc: issuer URL http://127.0.0.1:9090
+mockoidc: token sub=alice eyJhbGciOiJSUzI1NiIs...
+mockoidc: ready; press Ctrl+C to stop
+```
+
+### Runtime token minting (`/mint`)
+
+When `admin_secret` is set, the binary additionally exposes `POST /mint` for non-Rust clients that need fresh tokens at runtime:
+
+```toml
+listen = "127.0.0.1:9090"
+admin_secret = "test-admin-secret"
+```
+
+```sh
+curl -X POST http://127.0.0.1:9090/mint \
+    -H 'Authorization: Bearer test-admin-secret' \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "sub": "bob",
+        "audience": "my-relying-party",
+        "expires_in_secs": 600,
+        "claims": {"email": "bob@example.com"}
+    }'
+# {"token":"eyJhbGciOiJSUzI1NiIs..."}
+```
+
+Without `admin_secret` the route is not registered and every `/mint` request returns 404.
+
+## Endpoint reference
+
+| Method | Path                                  | Purpose                                                                |
+|---     |---                                    |---                                                                     |
+| GET    | `/.well-known/openid-configuration`   | OIDC discovery document.                                               |
+| GET    | `/jwks`                               | JSON Web Key Set (one RS256 RSA-2048 key, static `kid`).               |
+| GET    | `/userinfo`                           | Bearer-protected. Returns claims with JWT-lifecycle fields stripped.   |
+| POST   | `/userinfo`                           | Same as GET, with the bearer in the header or in `access_token` body.  |
+| GET    | `/authorize`                          | 501 placeholder. The kit does not run authorisation flows.             |
+| POST   | `/token`                              | 501 placeholder. The kit does not redeem authorisation codes.          |
+| POST   | `/mint`                               | Admin-only. Mints a JWT from a JSON request. Disabled by default.      |
+
+## Configuration reference (`mockoidc-console`)
+
+| Key             | Type                            | Default        | Purpose                                                                              |
+|---              |---                              |---             |---                                                                                   |
+| `listen`        | socket address                  | required       | Bind address. `0.0.0.0:9090` for sidecar deployments.                                |
+| `issuer_url`    | string                          | `http://{addr}`| Externally advertised issuer URL. Set when `listen` is not how clients reach you.    |
+| `audience`      | string                          | `mockoidc`     | Default `aud` claim for pre-minted tokens.                                           |
+| `admin_secret`  | string                          | (unset)        | Bearer secret for `POST /mint`. Setting this enables the route.                      |
+| `[[users]]`     | table array                     | `[]`           | Users to pre-mint tokens for at startup.                                             |
+| `users.sub`     | string                          | required       | Subject identifier.                                                                  |
+| `users.claims`  | table of arbitrary JSON values  | `{}`           | Extra claims to embed in the token.                                                  |
+
+Two ready-to-run configs ship in [`console/examples/`](console/examples/):
+
+- [`sidecar.toml`](console/examples/sidecar.toml) — minimal sidecar setup.
+- [`sidecar-with-mint.toml`](console/examples/sidecar-with-mint.toml) — adds the admin `/mint` endpoint.
+
+## Building and testing
+
+```sh
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
 
 ## License
 
