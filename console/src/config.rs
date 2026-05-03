@@ -1,9 +1,9 @@
 //! TOML configuration types for the `mockoidc` binary.
 //!
 //! Loaded once at startup via `Config::from_path`. The shape
-//! mirrors `mockoidc_kit::StartOptions` plus a list of users to
-//! pre-mint tokens for, so the binary's responsibility is just
-//! "translate TOML to kit calls" rather than carrying any
+//! mirrors `mockoidc_kit::StartOptions` plus a list of subjects
+//! to pre-mint tokens for, so the binary's responsibility is
+//! just "translate TOML to kit calls" rather than carrying any
 //! issuer-side semantics.
 //!
 //! Every field except `listen` is optional. The intent is that
@@ -13,8 +13,8 @@
 //! listen = "127.0.0.1:9090"
 //! ```
 //!
-//! and adding users, an admin secret, or a custom issuer URL is
-//! incremental rather than ceremony.
+//! and adding subjects, an admin secret, or a custom issuer
+//! URL is incremental rather than ceremony.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -45,9 +45,9 @@ pub(crate) struct Config {
 
 	/// Default `aud` claim for pre-minted tokens. When
 	/// omitted the kit's default (`"mockoidc"`) applies.
-	/// Per-user audience override is not supported here yet;
-	/// a deployment that needs different audiences per user
-	/// can mint via `/mint` instead.
+	/// Per-subject audience override is not supported here
+	/// yet; a deployment that needs different audiences per
+	/// subject can mint via `/mint` instead.
 	#[serde(default)]
 	pub audience: Option<String>,
 
@@ -56,20 +56,20 @@ pub(crate) struct Config {
 	#[serde(default)]
 	pub admin_secret: Option<String>,
 
-	/// Users whose tokens are minted at startup and logged
-	/// to stderr. An empty list (or omitted `users` table)
-	/// is fine; the binary still serves discovery, JWKS,
-	/// and—if `admin_secret` is set—`/mint`.
+	/// Subjects whose tokens are minted at startup and
+	/// logged to stderr. An empty list (or omitted
+	/// `subjects` table) is fine; the binary still serves
+	/// discovery, JWKS, and—if `admin_secret` is set—`/mint`.
 	#[serde(default)]
-	pub users: Vec<UserConfig>,
+	pub subjects: Vec<SubjectConfig>,
 }
 
-/// A single pre-minted user. `claims` is an arbitrary table;
-/// the kit accepts whatever shape lands here without further
-/// schema enforcement.
+/// A single pre-minted subject. `claims` is an arbitrary
+/// table; the kit accepts whatever shape lands here without
+/// further schema enforcement.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct UserConfig {
+pub(crate) struct SubjectConfig {
 	/// `sub` claim. Required; every minted token needs one.
 	pub sub: String,
 

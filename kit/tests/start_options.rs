@@ -58,7 +58,7 @@ async fn issuer_url_override_appears_in_discovery_and_tokens() {
 	// every token from this issuer. We verify the token through
 	// the published JWKS so the assertion path mirrors what a
 	// production verifier would do.
-	let token = issuer.user("alice").mint_id_token();
+	let token = issuer.subject("alice").mint_id_token();
 	let jwks: Value = reqwest::get(format!("http://{}/jwks", issuer.addr()))
 		.await
 		.expect("fetch jwks")

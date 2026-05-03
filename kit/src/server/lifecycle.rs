@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::signer::{Signer, SignerError};
-use crate::user::UserBuilder;
+use crate::subject::SubjectBuilder;
 
 use super::{AppState, router};
 
@@ -231,17 +231,16 @@ impl MockIssuer {
 		self.addr
 	}
 
-	/// Begins constructing an ID token for the given subject. See
-	/// `UserBuilder` for the full builder surface.
+	/// Begins constructing an ID token for the given subject.
+	/// See `SubjectBuilder` for the full builder surface.
+	///
+	/// The builder borrows the signer and issuer URL directly
+	/// rather than holding a back-reference to `MockIssuer`,
+	/// which keeps `subject.rs` independent of the `server`
+	/// module.
 	#[must_use]
-	pub fn user(&self, sub: impl Into<String>) -> UserBuilder<'_> {
-		UserBuilder::new(self, sub.into())
-	}
-
-	/// Internal access to the signer for the user builder. Not
-	/// part of the public API, hence `pub(crate)`.
-	pub(crate) fn signer(&self) -> &Signer {
-		&self.signer
+	pub fn subject(&self, sub: impl Into<String>) -> SubjectBuilder<'_> {
+		SubjectBuilder::new(&self.signer, &self.issuer_url, sub.into())
 	}
 }
 

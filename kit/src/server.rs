@@ -16,7 +16,7 @@
 //!   describing a subject, audience, lifetime, and arbitrary
 //!   claims, and returns a freshly signed JWT. Intended for
 //!   non-Rust test clients that cannot call the kit's
-//!   `UserBuilder` directly.
+//!   `SubjectBuilder` directly.
 //!
 //! `/token`, `/authorize`, `end_session_endpoint`, and refresh
 //! flows are not implemented. Tokens are minted directly through

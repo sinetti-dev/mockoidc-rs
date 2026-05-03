@@ -3,7 +3,7 @@
 //!
 //! Loads a TOML config, brings up a `MockIssuer` from
 //! `mockoidc_kit` against the requested bind address and issuer
-//! URL, pre-mints a JWT for each configured user (so non-Rust
+//! URL, pre-mints a JWT for each configured subject (so non-Rust
 //! test clients can grab tokens from the startup log), and then
 //! waits for SIGINT before returning. Everything operational
 //! happens before `Ctrl+C`; the wait at the end exists only so
@@ -25,9 +25,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use mockoidc_kit::{MockIssuer, StartOptions, UserBuilder};
+use mockoidc_kit::{MockIssuer, StartOptions, SubjectBuilder};
 
-use crate::config::{Config, ConfigError, UserConfig};
+use crate::config::{Config, ConfigError, SubjectConfig};
 
 /// Console arguments. Single mandatory `--config` argument so
 /// the operator must always be explicit about which config file
@@ -66,7 +66,7 @@ async fn run(console: Console) -> Result<(), RunError> {
 		.map_err(RunError::Start)?;
 
 	announce(&issuer, &config);
-	mint_users(&issuer, &config);
+	mint_subjects(&issuer, &config);
 
 	eprintln!("mockoidc: ready; press Ctrl+C to stop");
 	tokio::signal::ctrl_c().await.map_err(RunError::Signal)?;
@@ -101,30 +101,32 @@ fn announce(issuer: &MockIssuer, config: &Config) {
 	}
 }
 
-/// Pre-mints one ID token per `[[users]]` entry in the config
-/// and writes each token to stderr. The format is one line per
-/// user, prefixed with the `sub` so callers can grep:
+/// Pre-mints one ID token per `[[subjects]]` entry in the
+/// config and writes each token to stderr. The format is one
+/// line per subject, prefixed with the `sub` so callers can
+/// grep:
 ///
 /// ```text
 /// mockoidc: token sub=alice eyJhbGciOi...
 /// ```
-fn mint_users(issuer: &MockIssuer, config: &Config) {
-	for user in &config.users {
-		let token = mint_user(issuer, config, user);
-		eprintln!("mockoidc: token sub={} {token}", user.sub);
+fn mint_subjects(issuer: &MockIssuer, config: &Config) {
+	for subject in &config.subjects {
+		let token = mint_subject(issuer, config, subject);
+		eprintln!("mockoidc: token sub={} {token}", subject.sub);
 	}
 }
 
-/// Builds a `UserBuilder` from a single `UserConfig` plus the
-/// config-wide audience override and mints the token. Lifted
-/// out of the iteration so the layering of audience and claims
-/// reads top-to-bottom rather than nested inside a `for` loop.
-fn mint_user(issuer: &MockIssuer, config: &Config, user: &UserConfig) -> String {
-	let mut builder: UserBuilder<'_> = issuer.user(&user.sub);
+/// Builds a `SubjectBuilder` from a single `SubjectConfig` plus
+/// the config-wide audience override and mints the token.
+/// Lifted out of the iteration so the layering of audience and
+/// claims reads top-to-bottom rather than nested inside a
+/// `for` loop.
+fn mint_subject(issuer: &MockIssuer, config: &Config, subject: &SubjectConfig) -> String {
+	let mut builder: SubjectBuilder<'_> = issuer.subject(&subject.sub);
 	if let Some(audience) = &config.audience {
 		builder = builder.audience(audience);
 	}
-	for (key, value) in &user.claims {
+	for (key, value) in &subject.claims {
 		builder = builder.claim(key.clone(), value.clone());
 	}
 	builder.mint_id_token()

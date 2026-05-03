@@ -1,7 +1,7 @@
 //! Worked end-to-end example for the embedded use case.
 //!
 //! Boots a `MockIssuer`, mints an ID token for a synthetic
-//! user, fetches the issuer's JWKS, and verifies the token
+//! subject, fetches the issuer's JWKS, and verifies the token
 //! against it. Run with:
 //!
 //! ```sh
@@ -28,11 +28,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	let issuer = MockIssuer::start().await?;
 	println!("issuer is up at {}", issuer.issuer());
 
-	// 2. Mint a token for a synthetic user. Claims are an
+	// 2. Mint a token for a synthetic subject. Claims are an
 	// arbitrary JSON bag; structure them however your
 	// service-under-test expects them.
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.claim("email", "alice@example.com")
 		.claim("groups", json!(["admins", "engineers"]))
 		.mint_id_token();

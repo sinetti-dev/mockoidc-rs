@@ -17,7 +17,7 @@
 //! # async fn run() {
 //! let issuer = MockIssuer::start().await.unwrap();
 //! let token = issuer
-//!     .user("alice")
+//!     .subject("alice")
 //!     .claim("email", "alice@example.com")
 //!     .claim("groups", json!(["admins"]))
 //!     .mint_id_token();
@@ -29,7 +29,8 @@
 //!
 //! - `server`—the `MockIssuer` type and its axum app
 //! - `signer`—RSA keypair, JWT signing, JWK publication
-//! - `user`—the `UserBuilder` returned from `MockIssuer::user`
+//! - `subject`—the `SubjectBuilder` returned from
+//!   `MockIssuer::subject`
 //!
 //! All three are private modules; the public surface is the
 //! re-exports below. Internal coupling is intentional—the modules
@@ -44,8 +45,8 @@
 
 mod server;
 mod signer;
-mod user;
+mod subject;
 
 pub use server::{MockIssuer, StartError, StartOptions};
 pub use signer::SignerError;
-pub use user::UserBuilder;
+pub use subject::SubjectBuilder;

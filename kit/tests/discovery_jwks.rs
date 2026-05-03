@@ -181,14 +181,14 @@ async fn jwks_serves_one_rs256_signing_key() {
 async fn minted_id_token_verifies_against_jwks() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
 
-	// The user-builder pattern mirrors how integration tests
+	// The subject-builder pattern mirrors how integration tests
 	// will construct subjects: name a `sub`, layer claims,
 	// mint. Claim values are an arbitrary `serde_json::Value`
 	// because the consumer's claim shape is configuration-time,
 	// not library-time—typing it now would force rework
 	// whenever a consumer's expected shape changed.
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.claim("email", "alice@example.com")
 		.claim("groups", json!(["admins", "engineers"]))
 		.mint_id_token();

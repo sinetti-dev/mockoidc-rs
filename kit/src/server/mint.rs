@@ -1,7 +1,7 @@
 //! Admin `POST /mint` handler.
 //!
 //! `/mint` is the over-the-wire entry point for non-Rust test
-//! clients that cannot construct a `UserBuilder` directly. It
+//! clients that cannot construct a `SubjectBuilder` directly. It
 //! is non-spec and intentionally distinct from the OIDC
 //! handlers in `super::handlers`: those are part of the public
 //! contract a verifier walks; this one is an admin tool the
@@ -20,7 +20,7 @@ use axum::response::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::user::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, TokenSpec, mint_id_token};
+use crate::subject::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, TokenSpec, mint_id_token};
 
 use super::{AppState, HandlerError, extract_bearer};
 

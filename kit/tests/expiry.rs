@@ -1,6 +1,6 @@
 //! ID token lifetime and issued-at integration tests.
 //!
-//! These tests exercise the two knobs `UserBuilder` exposes for
+//! These tests exercise the two knobs `SubjectBuilder` exposes for
 //! controlling the token's `iat` and `exp` claims:
 //!
 //! - `.expires_in(Duration)`—how long the token is valid from
@@ -30,7 +30,7 @@ use serde_json::Value;
 #[tokio::test]
 async fn default_lifetime_is_one_hour() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
-	let token = issuer.user("alice").mint_id_token();
+	let token = issuer.subject("alice").mint_id_token();
 
 	let claims = decode_unverified_lifetime_fields(&issuer, &token).await;
 	let issued_at = claims["iat"].as_u64().expect("iat is u64");
@@ -46,7 +46,7 @@ async fn default_lifetime_is_one_hour() {
 async fn expires_in_overrides_lifetime() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.expires_in(Duration::from_secs(120))
 		.mint_id_token();
 
@@ -70,7 +70,7 @@ async fn issued_at_overrides_iat() {
 	// test only inspects `iat` and uses the lifetime-aware
 	// decoder helper that does not validate `exp`.
 	let fixed_iat = SystemTime::UNIX_EPOCH + Duration::from_secs(1_704_067_200);
-	let token = issuer.user("alice").issued_at(fixed_iat).mint_id_token();
+	let token = issuer.subject("alice").issued_at(fixed_iat).mint_id_token();
 
 	let claims = decode_unverified_lifetime_fields(&issuer, &token).await;
 	assert_eq!(claims["iat"], 1_704_067_200);
@@ -88,7 +88,7 @@ async fn expired_token_is_rejected_by_userinfo() {
 
 	let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
 	let expired = issuer
-		.user("alice")
+		.subject("alice")
 		.issued_at(two_hours_ago)
 		.expires_in(Duration::from_secs(3600))
 		.mint_id_token();

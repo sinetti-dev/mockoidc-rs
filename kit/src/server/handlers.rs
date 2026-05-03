@@ -22,8 +22,8 @@ use super::{AppState, HandlerError, extract_bearer};
 
 /// JWT-only claim names that are stripped from the userinfo
 /// response. These describe a token's lifecycle (where it came
-/// from, who it's for, when it expires) rather than the user's
-/// attributes; including them in `/userinfo` would muddy the
+/// from, who it's for, when it expires) rather than the
+/// subject's attributes; including them in `/userinfo` would muddy the
 /// response and risk leaking lifecycle metadata into downstream
 /// systems that copy userinfo into headers or logs.
 const JWT_ONLY_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];

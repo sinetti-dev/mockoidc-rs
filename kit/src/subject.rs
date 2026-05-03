@@ -1,11 +1,16 @@
-//! User builder—accumulates claims for an ID token, then signs.
+//! Subject builder—accumulates claims for an ID token, then signs.
 //!
-//! The mock's API surface for tests is the `MockIssuer::user(...)`
-//! entry point. This module hosts the builder it returns. Claims
-//! are stored in a `BTreeMap<String, Value>` so the resulting JWT
-//! payload has stable key order—useful for snapshot tests on the
-//! consumer side and for deterministic debugging when comparing
-//! payloads across runs.
+//! The mock's API surface for tests is the
+//! `MockIssuer::subject(...)` entry point. This module hosts
+//! the builder it returns. Claims are stored in a
+//! `BTreeMap<String, Value>` so the resulting JWT payload has
+//! stable key order—useful for snapshot tests on the consumer
+//! side and for deterministic debugging when comparing payloads
+//! across runs.
+//!
+//! "Subject" is the spelled-out JWT term for the entity a
+//! token is about (RFC 7519 §4.1.2). It can refer to a person,
+//! a service account, or a device; the kit is agnostic.
 //!
 //! Standard claims (`iss`, `sub`, `aud`, `iat`, `exp`) are
 //! populated by `mint_id_token`. Custom claims set via `claim` win
@@ -29,27 +34,29 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::server::MockIssuer;
 use crate::signer::Signer;
 
 /// Default `aud` claim. Generic enough to be unsurprising in any
 /// test context; tests that need a specific audience override via
-/// `UserBuilder::audience`.
+/// `SubjectBuilder::audience`.
 pub(crate) const DEFAULT_AUDIENCE: &str = "mockoidc";
 
 /// Default token lifetime. One hour is a common access-token
 /// default, long enough that no normal test should hit the `exp`
 /// cliff during a single run. Tests can override per-call with
-/// `UserBuilder::expires_in`.
+/// `SubjectBuilder::expires_in`.
 pub(crate) const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
 
-/// Builder for an ID token. Returned from `MockIssuer::user`.
-/// Borrows the issuer for the duration of the builder so the
-/// signing key is guaranteed to outlive the `mint_id_token`
-/// call—no risk of using a signer after the issuer's been
-/// dropped.
-pub struct UserBuilder<'issuer> {
-	issuer: &'issuer MockIssuer,
+/// Builder for an ID token. Returned from
+/// `MockIssuer::subject`. Borrows the issuer's signer and
+/// issuer URL directly rather than the whole `MockIssuer`, so
+/// the `subject` module has no dependency on the `server`
+/// module. This breaks what would otherwise be a circular
+/// import (the `server` module's `/mint` handler also needs
+/// the `mint_id_token` free function from this module).
+pub struct SubjectBuilder<'kit> {
+	signer: &'kit Signer,
+	issuer_url: &'kit str,
 	sub: String,
 	audience: String,
 	issued_at: Option<SystemTime>,
@@ -57,12 +64,14 @@ pub struct UserBuilder<'issuer> {
 	claims: BTreeMap<String, Value>,
 }
 
-impl<'issuer> UserBuilder<'issuer> {
-	/// Crate-internal constructor used by `MockIssuer::user`.
-	/// Public callers go through that entry point.
-	pub(crate) fn new(issuer: &'issuer MockIssuer, sub: String) -> Self {
+impl<'kit> SubjectBuilder<'kit> {
+	/// Crate-internal constructor used by
+	/// `MockIssuer::subject`. Public callers go through that
+	/// entry point.
+	pub(crate) fn new(signer: &'kit Signer, issuer_url: &'kit str, sub: String) -> Self {
 		Self {
-			issuer,
+			signer,
+			issuer_url,
 			sub,
 			audience: DEFAULT_AUDIENCE.to_string(),
 			issued_at: None,
@@ -96,7 +105,7 @@ impl<'issuer> UserBuilder<'issuer> {
 	/// Sets the `iat` claim explicitly. Defaults to
 	/// `SystemTime::now()` evaluated at mint time, not at
 	/// builder construction time, so a test that builds a
-	/// `UserBuilder` and waits before minting still gets a
+	/// `SubjectBuilder` and waits before minting still gets a
 	/// fresh `iat` unless this knob is used.
 	#[must_use]
 	pub fn issued_at(mut self, issued_at: SystemTime) -> Self {
@@ -146,15 +155,15 @@ impl<'issuer> UserBuilder<'issuer> {
 			lifetime: self.lifetime,
 			claims: self.claims,
 		};
-		mint_id_token(self.issuer.signer(), &self.issuer.issuer(), spec)
+		mint_id_token(self.signer, self.issuer_url, spec)
 	}
 }
 
-/// Everything the token-builder needs to know about the user.
+/// Everything the token-builder needs to know about the subject.
 /// Bundles the per-token state so `mint_id_token` stays at three
 /// arguments (signer, issuer URL, spec) and the
 /// caller-controlled fields all sit in one place. The fields
-/// match the `UserBuilder` knobs one-for-one so a future
+/// match the `SubjectBuilder` knobs one-for-one so a future
 /// `/mint` request body can be built from a `TokenSpec` without
 /// translation work.
 pub(crate) struct TokenSpec {
@@ -165,7 +174,7 @@ pub(crate) struct TokenSpec {
 	pub(crate) claims: BTreeMap<String, Value>,
 }
 
-/// Builds and signs an ID token. Shared by `UserBuilder::mint_id_token`
+/// Builds and signs an ID token. Shared by `SubjectBuilder::mint_id_token`
 /// (the embedded test entry point) and the server's `/mint` handler
 /// (the over-the-wire admin entry point used by non-Rust test
 /// clients), so the two paths can never diverge on which standard
@@ -194,7 +203,7 @@ pub(crate) fn mint_id_token(signer: &Signer, issuer_url: &str, spec: TokenSpec) 
 	// `BTreeMap::insert` returns the previous value (which we
 	// ignore), so subsequent inserts of the same key overwrite.
 	// That is the "custom claims win" semantics promised in the
-	// `UserBuilder` module docstring and mirrored on the
+	// `SubjectBuilder` module docstring and mirrored on the
 	// `/mint` endpoint.
 	let mut payload: BTreeMap<String, Value> = BTreeMap::new();
 	payload.insert("iss".to_string(), Value::String(issuer_url.to_string()));

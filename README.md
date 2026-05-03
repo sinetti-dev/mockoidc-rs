@@ -20,7 +20,7 @@ async fn my_service_accepts_oidc_tokens() {
     let issuer = MockIssuer::start().await.unwrap();
 
     let token = issuer
-        .user("alice")
+        .subject("alice")
         .claim("email", "alice@example.com")
         .claim("groups", json!(["admins"]))
         .mint_id_token();
@@ -39,7 +39,7 @@ A more complete walkthrough lives in [`kit/examples/embedded.rs`](kit/examples/e
 use std::time::{Duration, SystemTime};
 
 let expired = issuer
-    .user("alice")
+    .subject("alice")
     .issued_at(SystemTime::now() - Duration::from_secs(7200))
     .expires_in(Duration::from_secs(3600))
     .mint_id_token();
@@ -80,15 +80,15 @@ Minimal config (see [`examples/sidecar.toml`](console/examples/sidecar.toml)):
 ```toml
 listen = "127.0.0.1:9090"
 
-[[users]]
+[[subjects]]
 sub = "alice"
 
-[users.claims]
+[subjects.claims]
 email = "alice@example.com"
 groups = ["admins"]
 ```
 
-The binary logs each user's pre-minted token to stderr at startup so non-Rust test clients can grab them without speaking the kit's Rust API:
+The binary logs each subject's pre-minted token to stderr at startup so non-Rust test clients can grab them without speaking the kit's Rust API:
 
 ```text
 mockoidc: listening on 127.0.0.1:9090
@@ -141,9 +141,9 @@ Without `admin_secret` the route is not registered and every `/mint` request ret
 | `issuer_url`    | string                          | `http://{addr}`| Externally advertised issuer URL. Set when `listen` is not how clients reach you.    |
 | `audience`      | string                          | `mockoidc`     | Default `aud` claim for pre-minted tokens.                                           |
 | `admin_secret`  | string                          | (unset)        | Bearer secret for `POST /mint`. Setting this enables the route.                      |
-| `[[users]]`     | table array                     | `[]`           | Users to pre-mint tokens for at startup.                                             |
-| `users.sub`     | string                          | required       | Subject identifier.                                                                  |
-| `users.claims`  | table of arbitrary JSON values  | `{}`           | Extra claims to embed in the token.                                                  |
+| `[[subjects]]`     | table array                     | `[]`           | Subjects to pre-mint tokens for at startup.                                       |
+| `subjects.sub`     | string                          | required       | Subject identifier (`sub` claim).                                                 |
+| `subjects.claims`  | table of arbitrary JSON values  | `{}`           | Extra claims to embed in the token.                                               |
 
 Two ready-to-run configs ship in [`console/examples/`](console/examples/):
 

@@ -124,7 +124,7 @@ async fn userinfo_returns_claims_for_valid_bearer() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
 
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.claim("email", "alice@example.com")
 		.claim("groups", json!(["admins", "engineers"]))
 		.claim("https://example.test/teams", json!(["alpha-ops"]))
@@ -168,7 +168,7 @@ async fn userinfo_returns_claims_for_valid_bearer() {
 async fn userinfo_post_with_authorization_header_returns_claims() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.claim("email", "alice@example.com")
 		.mint_id_token();
 
@@ -196,7 +196,7 @@ async fn userinfo_post_with_authorization_header_returns_claims() {
 async fn userinfo_post_with_form_body_access_token_returns_claims() {
 	let issuer = MockIssuer::start().await.expect("start issuer");
 	let token = issuer
-		.user("alice")
+		.subject("alice")
 		.claim("email", "alice@example.com")
 		.mint_id_token();
 
