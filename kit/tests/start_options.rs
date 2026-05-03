@@ -6,7 +6,7 @@
 //! implicitly via `start()`, so this file owns the override
 //! behaviour.
 
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mockoidc_kit::{MockIssuer, StartOptions};
 use serde_json::Value;
 
@@ -78,4 +78,29 @@ async fn issuer_url_override_appears_in_discovery_and_tokens() {
 		.claims;
 
 	assert_eq!(claims["iss"], advertised);
+}
+
+/// A caller-supplied `kid` appears in the JWK published at the
+/// JWKS endpoint and in the header of every minted token. This
+/// is the canary for `kid`-aware verifiers: a consumer that
+/// indexes the JWKS by `kid` (every well-behaved consumer
+/// does) needs the issuer to be consistent—the JWK's `kid` and
+/// the token-header `kid` must match.
+#[tokio::test]
+async fn custom_kid_appears_in_jwks_and_token_header() {
+	let issuer = MockIssuer::start_with(StartOptions::default().with_kid("rotation-test-key"))
+		.await
+		.expect("start issuer");
+
+	let jwks: Value = reqwest::get(format!("{}/jwks", issuer.issuer()))
+		.await
+		.expect("fetch jwks")
+		.json()
+		.await
+		.expect("parse jwks json");
+	assert_eq!(jwks["keys"][0]["kid"], "rotation-test-key");
+
+	let token = issuer.subject("alice").mint_id_token();
+	let header = decode_header(&token).expect("decode token header");
+	assert_eq!(header.kid.as_deref(), Some("rotation-test-key"));
 }

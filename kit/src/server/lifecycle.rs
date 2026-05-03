@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use crate::signer::{Signer, SignerError};
+use crate::signer::{DEFAULT_KID, Signer, SignerError};
 use crate::subject::SubjectBuilder;
 
 #[cfg(feature = "tls")]
@@ -126,6 +126,14 @@ pub struct StartOptions {
 	/// Setting this is the only way to enable the endpoint.
 	pub admin_secret: Option<String>,
 
+	/// Key identifier embedded in the JWK and every signed
+	/// token's header. When `None` the kit uses
+	/// `mockoidc-key-1`. Override when a verifier-under-test
+	/// is configured to expect a specific `kid`, or when a
+	/// rotation test needs distinct identifiers across
+	/// successive `MockIssuer` instances.
+	pub kid: Option<String>,
+
 	/// PEM-encoded TLS material. When `Some` the issuer serves
 	/// HTTPS via rustls; the default issuer URL also switches
 	/// from `http://...` to `https://...`. Only present when
@@ -140,6 +148,7 @@ impl Default for StartOptions {
 			listen: DEFAULT_LISTEN,
 			issuer_url: None,
 			admin_secret: None,
+			kid: None,
 			#[cfg(feature = "tls")]
 			tls: None,
 		}
@@ -171,6 +180,15 @@ impl StartOptions {
 	#[must_use]
 	pub fn with_admin_secret(mut self, admin_secret: impl Into<String>) -> Self {
 		self.admin_secret = Some(admin_secret.into());
+		self
+	}
+
+	/// Sets the `kid` embedded in the JWK and every signed
+	/// token's header. Overrides the default
+	/// `mockoidc-key-1`.
+	#[must_use]
+	pub fn with_kid(mut self, kid: impl Into<String>) -> Self {
+		self.kid = Some(kid.into());
 		self
 	}
 
@@ -216,7 +234,11 @@ impl MockIssuer {
 	/// fails. Returns `StartError::Io` if binding to
 	/// `options.listen` fails.
 	pub async fn start_with(options: StartOptions) -> Result<Self, StartError> {
-		let signer = Arc::new(Signer::new().await?);
+		let kid = options
+			.kid
+			.clone()
+			.unwrap_or_else(|| DEFAULT_KID.to_string());
+		let signer = Arc::new(Signer::new(kid).await?);
 
 		// Bind to the requested address. `local_addr()` returns
 		// the actual bound port, which we use to derive the
