@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Standalone mockoidc binary for sidecar / container test deployments"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 name = "mockoidc"
@@ -23,8 +28,11 @@ tls = ["mockoidc-kit/tls"]
 # The kit hosts the actual issuer logic. The console is a thin
 # binary wrapper that loads a TOML config, plumbs it into
 # `StartOptions`, pre-mints tokens for each configured subject,
-# and waits for SIGINT.
-mockoidc-kit = { path = "../kit" }
+# and waits for SIGINT. The version requirement is inherited
+# from the workspace so `cargo publish` of the console
+# resolves to a released version of the kit; local builds use
+# the `path`.
+mockoidc-kit = { path = "../kit", version = "0.0.0" }
 
 # CLI argument parsing. `derive` enables the `#[derive(Parser)]`
 # macro so the argument struct doubles as `--help` output and

@@ -9,6 +9,11 @@ members = [
 version = "0.0.0"
 edition = "2024"
 license = "LGPL-3.0"
+repository = "https://gitlab.com/sinetti/mockoidc-rs"
+homepage = "https://gitlab.com/sinetti/mockoidc-rs"
+readme = "README.md"
+keywords = ["oidc", "openid", "mock", "test", "jwt"]
+categories = ["development-tools::testing", "authentication"]
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
