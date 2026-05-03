@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -62,6 +62,40 @@ pub(crate) struct Config {
 	/// discovery, JWKS, and—if `admin_secret` is set—`/mint`.
 	#[serde(default)]
 	pub subjects: Vec<SubjectConfig>,
+
+	/// PEM-encoded TLS material for HTTPS serving. When
+	/// present, the binary must be built with the `tls`
+	/// feature; a TLS-configured deployment built without
+	/// the feature reports a startup error rather than
+	/// silently downgrading to HTTP.
+	#[serde(default)]
+	pub tls: Option<TlsFiles>,
+}
+
+/// File-system paths to PEM-encoded cert and key. The console
+/// reads both files at startup and hands the bytes to
+/// `mockoidc_kit::TlsConfig`. Paths are resolved relative to
+/// the operator's working directory; sidecar deployments
+/// typically use absolute paths under `/etc/mockoidc/` or a
+/// secret-mount directory.
+///
+/// `#[allow(dead_code)]` on the fields because they are read
+/// only under `cfg(feature = "tls")`. Without the feature the
+/// struct still deserialises—so the binary can detect a
+/// misconfigured "tls block but no feature" combination at
+/// startup—but the fields themselves go unread, which would
+/// otherwise trip the dead-code lint.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TlsFiles {
+	/// Path to the PEM-encoded certificate chain (leaf
+	/// first).
+	#[allow(dead_code)]
+	pub cert_pem_file: PathBuf,
+	/// Path to the PEM-encoded PKCS#8 private key matching
+	/// the leaf cert.
+	#[allow(dead_code)]
+	pub key_pem_file: PathBuf,
 }
 
 /// A single pre-minted subject. `claims` is an arbitrary

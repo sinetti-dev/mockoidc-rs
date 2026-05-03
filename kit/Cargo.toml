@@ -8,6 +8,21 @@ description = "Library API for an embedded OIDC issuer used in Rust integration 
 [lints]
 workspace = true
 
+[features]
+# Off by default. Enabling pulls in `axum-server` and the rustls
+# stack so the issuer can serve HTTPS via `StartOptions::with_tls`.
+# Verifiers that refuse plain-HTTP issuer URLs (some
+# `lua-resty-openidc` deployments, Spring Security with
+# `https-only` defaults) need this; everyone else stays on the
+# leaner default build.
+#
+# We also pull `rustls` as a direct dep (rather than relying on
+# the transitive pull through `axum-server`) so we can pin its
+# default `CryptoProvider` to the ring backend. rustls 0.23
+# refuses to pick a provider implicitly; without the explicit
+# install the server panics on the first TLS handshake.
+tls = ["dep:axum-server", "dep:rustls"]
+
 [dependencies]
 # Axum HTTP server. We use a small slice of its surface—`Router`, `Json`
 # responses, `State` extraction, the `get` route helper—so the kit
@@ -15,6 +30,24 @@ workspace = true
 # because that is the current major and we have no need to track
 # pre-release tags.
 axum = "0.8"
+
+# Optional TLS-aware server, gated behind the `tls` feature.
+# `axum-server` 0.7 supports axum 0.8 and exposes `from_tcp_rustls`,
+# the helper that takes an already-bound listener (so we can keep
+# discovering the ephemeral port the same way as the plain-HTTP
+# path) and serves over rustls. Pulled only when the feature is
+# enabled so non-TLS builds do not pay the rustls compile cost.
+axum-server = { version = "0.7", features = ["tls-rustls"], optional = true }
+
+# Optional rustls dep so we can install the ring-backed
+# `CryptoProvider` as the process default. rustls 0.23 ships
+# with no default provider and panics at handshake time
+# otherwise; pinning `ring` here keeps the runtime behaviour
+# deterministic and avoids forcing every caller to learn that
+# detail. `default-features = false` strips the `aws-lc-rs`
+# default to keep build deps small on platforms where aws-lc
+# is awkward to compile.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 
 # Constant-time base64 encoder. We use it to render the RSA public
 # modulus and exponent as base64url-unpadded strings inside the JWK
@@ -74,12 +107,21 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 
 [dev-dependencies]
 # HTTP client used by integration tests to fetch discovery, JWKS,
-# and userinfo from a running issuer. `default-features = false`
-# strips `default-tls`; the tests only ever hit `http://127.0.0.1`,
-# so we save a system-OpenSSL dependency on macOS and Linux CI
-# runners. The `json` feature pulls in `serde_json` integration so
-# `.json()` decoding works on responses.
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+# and userinfo from a running issuer. `rustls-tls` is enabled
+# unconditionally in dev so the TLS integration test (which only
+# compiles when the `tls` feature is on) can still link against a
+# rustls-backed reqwest without a separate dev-dep group.
+# Compile cost is paid once per `cargo test` invocation; runtime
+# cost on plain-HTTP tests is zero because rustls is never
+# instantiated.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# Self-signed certificate generator for the TLS test path. Only
+# referenced by `kit/tests/tls.rs`, which is itself
+# `#![cfg(feature = "tls")]`-gated, so the dep is dead weight in
+# non-TLS test runs—a price we pay because cargo's
+# dev-dependencies cannot themselves be feature-gated.
+rcgen = "0.13"
 
 # Tokio for `#[tokio::test]`. Re-declared in dev-dependencies so
 # the `macros` and `rt-multi-thread` features are guaranteed

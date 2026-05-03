@@ -1,0 +1,37 @@
+# Sidecar configuration with HTTPS serving.
+#
+# Build the binary with the `tls` feature on:
+#
+#   cargo build --release -p mockoidc-console --features tls
+#
+# Then run with:
+#
+#   target/release/mockoidc --config console/examples/sidecar-with-tls.toml
+#
+# The PEM paths below are placeholders; substitute paths to
+# whatever cert and key your deployment uses. For a quick local
+# experiment, generate a self-signed pair with:
+#
+#   openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+#       -keyout /tmp/mockoidc.key.pem -out /tmp/mockoidc.cert.pem \
+#       -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+listen = "0.0.0.0:9090"
+
+# Override `issuer_url` so discovery advertises an externally
+# reachable URL rather than the bind address. Sidecar containers
+# typically reach the mock under their service name.
+issuer_url = "https://mockoidc.local:9090"
+
+audience = "mockoidc"
+
+[tls]
+cert_pem_file = "/tmp/mockoidc.cert.pem"
+key_pem_file = "/tmp/mockoidc.key.pem"
+
+[[subjects]]
+sub = "alice"
+
+[subjects.claims]
+email = "alice@example.com"
+groups = ["admins"]

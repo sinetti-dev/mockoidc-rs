@@ -12,6 +12,13 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# Off by default. Enabling forwards the kit's `tls` feature so
+# the binary can serve HTTPS via the `[tls]` block in the TOML
+# config. Build with `cargo build -p mockoidc-console --features tls`
+# (or `--all-features`) when an HTTPS issuer is required.
+tls = ["mockoidc-kit/tls"]
+
 [dependencies]
 # The kit hosts the actual issuer logic. The console is a thin
 # binary wrapper that loads a TOML config, plumbs it into

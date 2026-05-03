@@ -60,7 +60,18 @@ async fn main() -> ExitCode {
 async fn run(console: Console) -> Result<(), RunError> {
 	let config = Config::from_path(&console.config)?;
 
-	let options = build_start_options(&config);
+	// Refuse to start if the config requests TLS but the
+	// binary was built without the feature. Silently
+	// downgrading to HTTP would be a security surprise—an
+	// operator who set `tls = { ... }` deserves a clear
+	// "rebuild with --features tls" error, not a working
+	// HTTP listener.
+	#[cfg(not(feature = "tls"))]
+	if config.tls.is_some() {
+		return Err(RunError::TlsFeatureDisabled);
+	}
+
+	let options = build_start_options(&config)?;
 	let issuer = MockIssuer::start_with(options)
 		.await
 		.map_err(RunError::Start)?;
@@ -74,10 +85,18 @@ async fn run(console: Console) -> Result<(), RunError> {
 	Ok(())
 }
 
-/// Translates `Config` into a `StartOptions`. Kept separate so
-/// the construction path is easy to follow (and easy to extend
-/// when more knobs land on `StartOptions`).
-fn build_start_options(config: &Config) -> StartOptions {
+/// Translates `Config` into a `StartOptions`. Returns an error
+/// only on the TLS path, where we may need to read PEM files
+/// from disk before constructing the kit's `TlsConfig`.
+///
+/// The `Result` wrapping looks unnecessary in non-TLS builds
+/// (which is exactly what clippy says) because the TLS branch
+/// is the only fallible path. Keeping the signature
+/// `Result`-shaped lets the function compile with or without
+/// the `tls` feature without needing two cfg-gated copies of
+/// the call site.
+#[allow(clippy::unnecessary_wraps)]
+fn build_start_options(config: &Config) -> Result<StartOptions, RunError> {
 	let mut options = StartOptions::default().with_listen(config.listen);
 	if let Some(issuer_url) = &config.issuer_url {
 		options = options.with_issuer_url(issuer_url);
@@ -85,7 +104,19 @@ fn build_start_options(config: &Config) -> StartOptions {
 	if let Some(admin_secret) = &config.admin_secret {
 		options = options.with_admin_secret(admin_secret);
 	}
-	options
+	#[cfg(feature = "tls")]
+	if let Some(tls) = &config.tls {
+		let cert_pem = std::fs::read(&tls.cert_pem_file).map_err(|err| RunError::TlsRead {
+			path: tls.cert_pem_file.display().to_string(),
+			source: err,
+		})?;
+		let key_pem = std::fs::read(&tls.key_pem_file).map_err(|err| RunError::TlsRead {
+			path: tls.key_pem_file.display().to_string(),
+			source: err,
+		})?;
+		options = options.with_tls(mockoidc_kit::TlsConfig { cert_pem, key_pem });
+	}
+	Ok(options)
 }
 
 /// Logs the operator-facing startup banner: bind address,
@@ -140,6 +171,21 @@ enum RunError {
 	Config(ConfigError),
 	Start(mockoidc_kit::StartError),
 	Signal(std::io::Error),
+	/// Reading a PEM file specified under `[tls]` failed.
+	/// Path is preserved in the message so the operator
+	/// does not need to re-check their config to find the
+	/// offending entry.
+	#[cfg(feature = "tls")]
+	TlsRead {
+		path: String,
+		source: std::io::Error,
+	},
+	/// Config requests TLS but the binary was built without
+	/// the `tls` feature. Surfaces as a startup error so a
+	/// misconfigured deployment does not silently downgrade
+	/// to HTTP.
+	#[cfg(not(feature = "tls"))]
+	TlsFeatureDisabled,
 }
 
 impl From<ConfigError> for RunError {
@@ -154,6 +200,15 @@ impl std::fmt::Display for RunError {
 			Self::Config(err) => write!(formatter, "{err}"),
 			Self::Start(err) => write!(formatter, "starting issuer: {err}"),
 			Self::Signal(err) => write!(formatter, "waiting for signal: {err}"),
+			#[cfg(feature = "tls")]
+			Self::TlsRead { path, source } => {
+				write!(formatter, "reading TLS file {path}: {source}")
+			}
+			#[cfg(not(feature = "tls"))]
+			Self::TlsFeatureDisabled => write!(
+				formatter,
+				"config requests TLS but binary was built without the `tls` feature; rebuild with `--features tls`",
+			),
 		}
 	}
 }
@@ -164,6 +219,10 @@ impl std::error::Error for RunError {
 			Self::Config(err) => Some(err),
 			Self::Start(err) => Some(err),
 			Self::Signal(err) => Some(err),
+			#[cfg(feature = "tls")]
+			Self::TlsRead { source, .. } => Some(source),
+			#[cfg(not(feature = "tls"))]
+			Self::TlsFeatureDisabled => None,
 		}
 	}
 }

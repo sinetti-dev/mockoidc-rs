@@ -66,7 +66,13 @@ mod handlers;
 mod lifecycle;
 mod mint;
 
+#[cfg(feature = "tls")]
+mod tls;
+
 pub use lifecycle::{MockIssuer, StartError, StartOptions};
+
+#[cfg(feature = "tls")]
+pub use tls::TlsConfig;
 
 use std::sync::Arc;
 

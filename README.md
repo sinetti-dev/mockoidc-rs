@@ -145,10 +145,25 @@ Without `admin_secret` the route is not registered and every `/mint` request ret
 | `subjects.sub`     | string                          | required       | Subject identifier (`sub` claim).                                                 |
 | `subjects.claims`  | table of arbitrary JSON values  | `{}`           | Extra claims to embed in the token.                                               |
 
-Two ready-to-run configs ship in [`console/examples/`](console/examples/):
+Three ready-to-run configs ship in [`console/examples/`](console/examples/):
 
 - [`sidecar.toml`](console/examples/sidecar.toml) — minimal sidecar setup.
 - [`sidecar-with-mint.toml`](console/examples/sidecar-with-mint.toml) — adds the admin `/mint` endpoint.
+- [`sidecar-with-tls.toml`](console/examples/sidecar-with-tls.toml) — serves HTTPS via rustls (requires the `tls` cargo feature).
+
+## HTTPS
+
+Off by default. Build with the `tls` feature on either crate to enable rustls-backed HTTPS serving:
+
+```sh
+# kit only — embed an HTTPS issuer in a Rust integration test
+cargo build -p mockoidc-kit --features tls
+
+# console binary — serve HTTPS in a sidecar deployment
+cargo build --release -p mockoidc-console --features tls
+```
+
+In the kit, `StartOptions::with_tls(TlsConfig { cert_pem, key_pem })` switches the issuer to HTTPS and flips the default issuer URL scheme from `http://` to `https://`. In the console, add a `[tls]` block to the TOML config (see [`sidecar-with-tls.toml`](console/examples/sidecar-with-tls.toml)). The binary refuses to start when the config has TLS but the binary was built without the feature, rather than silently downgrading to HTTP.
 
 ## Building and testing
 

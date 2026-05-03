@@ -47,6 +47,8 @@ mod server;
 mod signer;
 mod subject;
 
+#[cfg(feature = "tls")]
+pub use server::TlsConfig;
 pub use server::{MockIssuer, StartError, StartOptions};
 pub use signer::SignerError;
 pub use subject::SubjectBuilder;

@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 use crate::signer::{Signer, SignerError};
 use crate::subject::SubjectBuilder;
 
+#[cfg(feature = "tls")]
+use super::tls::TlsConfig;
 use super::{AppState, router};
 
 /// Default loopback bind address. An ephemeral port (`:0`) lets
@@ -39,13 +41,22 @@ pub struct MockIssuer {
 ///
 /// `Io` covers listener-bind failures and any IO error the axum
 /// runtime produces during the very first ready check. `Signer`
-/// wraps the keygen failures from the `signer` module.
+/// wraps the keygen failures from the `signer` module. `Tls`
+/// (only when the `tls` feature is enabled) wraps the rustls
+/// PEM-loading errors that `RustlsConfig::from_pem` produces
+/// when the supplied cert or key is malformed.
 #[derive(Debug)]
 pub enum StartError {
 	/// Binding the TCP listener (or running the server) failed.
 	Io(std::io::Error),
 	/// Generating the signing keypair failed.
 	Signer(SignerError),
+	/// Loading the supplied TLS material failed (cert/key
+	/// PEM does not parse, or the key does not match the
+	/// cert). Only constructible when the `tls` feature is
+	/// enabled.
+	#[cfg(feature = "tls")]
+	Tls(std::io::Error),
 }
 
 impl std::fmt::Display for StartError {
@@ -53,6 +64,8 @@ impl std::fmt::Display for StartError {
 		match self {
 			Self::Io(err) => write!(formatter, "io error: {err}"),
 			Self::Signer(err) => write!(formatter, "signer error: {err}"),
+			#[cfg(feature = "tls")]
+			Self::Tls(err) => write!(formatter, "tls error: {err}"),
 		}
 	}
 }
@@ -62,6 +75,8 @@ impl std::error::Error for StartError {
 		match self {
 			Self::Io(err) => Some(err),
 			Self::Signer(err) => Some(err),
+			#[cfg(feature = "tls")]
+			Self::Tls(err) => Some(err),
 		}
 	}
 }
@@ -110,6 +125,13 @@ pub struct StartOptions {
 	/// secret cannot accidentally expose the minting oracle.
 	/// Setting this is the only way to enable the endpoint.
 	pub admin_secret: Option<String>,
+
+	/// PEM-encoded TLS material. When `Some` the issuer serves
+	/// HTTPS via rustls; the default issuer URL also switches
+	/// from `http://...` to `https://...`. Only present when
+	/// the `tls` feature is enabled.
+	#[cfg(feature = "tls")]
+	pub tls: Option<TlsConfig>,
 }
 
 impl Default for StartOptions {
@@ -118,6 +140,8 @@ impl Default for StartOptions {
 			listen: DEFAULT_LISTEN,
 			issuer_url: None,
 			admin_secret: None,
+			#[cfg(feature = "tls")]
+			tls: None,
 		}
 	}
 }
@@ -147,6 +171,17 @@ impl StartOptions {
 	#[must_use]
 	pub fn with_admin_secret(mut self, admin_secret: impl Into<String>) -> Self {
 		self.admin_secret = Some(admin_secret.into());
+		self
+	}
+
+	/// Switches the issuer to HTTPS, served via rustls with
+	/// the supplied PEM material. Also flips the default
+	/// issuer URL scheme from `http://...` to `https://...`.
+	/// Has no effect on the bind address.
+	#[cfg(feature = "tls")]
+	#[must_use]
+	pub fn with_tls(mut self, tls: TlsConfig) -> Self {
+		self.tls = Some(tls);
 		self
 	}
 }
@@ -188,25 +223,32 @@ impl MockIssuer {
 		// default issuer URL when the caller did not supply one.
 		let listener = TcpListener::bind(options.listen).await?;
 		let addr = listener.local_addr()?;
+
+		// Default issuer URL scheme is `https` when TLS is
+		// configured, `http` otherwise. Callers who supply
+		// their own `issuer_url` get exactly that string,
+		// scheme and all.
+		#[cfg(feature = "tls")]
+		let scheme = if options.tls.is_some() {
+			"https"
+		} else {
+			"http"
+		};
+		#[cfg(not(feature = "tls"))]
+		let scheme = "http";
 		let issuer_url = options
 			.issuer_url
-			.unwrap_or_else(|| format!("http://{addr}"));
+			.clone()
+			.unwrap_or_else(|| format!("{scheme}://{addr}"));
 
 		let state = AppState {
 			signer: Arc::clone(&signer),
 			issuer_url: issuer_url.clone(),
-			admin_secret: options.admin_secret,
+			admin_secret: options.admin_secret.clone(),
 		};
 		let app = router(state);
 
-		// `axum::serve` drives the listener until it is closed.
-		// We discard the result because the only failure surface
-		// is the listener itself, which we own and abort via
-		// `Drop`. A test mock has no operator to surface a tail
-		// error to.
-		let server_task = tokio::spawn(async move {
-			let _ = axum::serve(listener, app).await;
-		});
+		let server_task = spawn_server(listener, app, options).await?;
 
 		Ok(Self {
 			addr,
@@ -251,5 +293,63 @@ impl Drop for MockIssuer {
 		// is the fastest cleanup path and the listener is closed
 		// as a side effect of the task being dropped.
 		self.server_task.abort();
+	}
+}
+
+/// Spawns the HTTP (or HTTPS) server task on the supplied
+/// listener. Plain-HTTP path uses `axum::serve`; HTTPS path uses
+/// `axum_server::from_tcp_rustls`. Both spawn a tokio task and
+/// return its `JoinHandle`, so the caller's lifecycle code is
+/// the same shape regardless of which transport was selected.
+///
+/// In both cases we discard the serve future's `Result`: the
+/// only failure surface is the listener itself, which the
+/// `MockIssuer` owns and aborts via `Drop`. A test mock has no
+/// operator to surface a tail error to.
+// `unused_async` fires here because the non-TLS path does not
+// itself `await`—the awaiting happens inside the spawned task,
+// not in the body of `spawn_server`. The function stays `async`
+// to keep the signature symmetric with the `tls`-feature
+// variant below, which genuinely needs to `await` on
+// `into_rustls`. A signature mismatch between the two would
+// force the call site in `start_with` to also be cfg-branched,
+// which is uglier than this targeted allow.
+#[cfg(not(feature = "tls"))]
+#[allow(clippy::unused_async)]
+async fn spawn_server(
+	listener: TcpListener,
+	app: axum::Router,
+	_options: StartOptions,
+) -> Result<JoinHandle<()>, StartError> {
+	Ok(tokio::spawn(async move {
+		let _ = axum::serve(listener, app).await;
+	}))
+}
+
+/// Spawns the HTTP or HTTPS server task. Branches on
+/// `options.tls`: when `Some`, the rustls-backed `axum_server`
+/// path takes over; when `None`, the plain `axum::serve` path
+/// is used (identical to the non-`tls`-feature build).
+#[cfg(feature = "tls")]
+async fn spawn_server(
+	listener: TcpListener,
+	app: axum::Router,
+	options: StartOptions,
+) -> Result<JoinHandle<()>, StartError> {
+	if let Some(tls) = options.tls {
+		// Convert the tokio listener to a std listener; that
+		// is the shape `axum_server::from_tcp_rustls` accepts,
+		// and the conversion preserves the already-bound port.
+		let std_listener = listener.into_std()?;
+		let rustls_config = tls.into_rustls().await.map_err(StartError::Tls)?;
+		Ok(tokio::spawn(async move {
+			let _ = axum_server::from_tcp_rustls(std_listener, rustls_config)
+				.serve(app.into_make_service())
+				.await;
+		}))
+	} else {
+		Ok(tokio::spawn(async move {
+			let _ = axum::serve(listener, app).await;
+		}))
 	}
 }
