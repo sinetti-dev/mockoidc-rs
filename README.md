@@ -130,7 +130,7 @@ Without `admin_secret` the route is not registered and every `/mint` request ret
 | GET    | `/userinfo`                           | Bearer-protected. Returns claims with JWT-lifecycle fields stripped.   |
 | POST   | `/userinfo`                           | Same as GET, with the bearer in the header or in `access_token` body.  |
 | GET    | `/authorize`                          | 501 placeholder. The kit does not run authorisation flows.             |
-| POST   | `/token`                              | 501 placeholder. The kit does not redeem authorisation codes.          |
+| POST   | `/token`                              | RFC 8693 token exchange. Trades a verified subject token for a fresh one. |
 | POST   | `/mint`                               | Admin-only. Mints a JWT from a JSON request. Disabled by default.      |
 
 ## Configuration reference (`mockoidc-console`)

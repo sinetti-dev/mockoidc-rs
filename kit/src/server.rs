@@ -65,6 +65,7 @@
 mod handlers;
 mod lifecycle;
 mod mint;
+mod token;
 
 #[cfg(feature = "tls")]
 mod tls;
@@ -120,12 +121,13 @@ fn router(state: AppState) -> Router {
 			"/userinfo",
 			get(handlers::userinfo_get).post(handlers::userinfo_post),
 		)
-		// `/authorize` and `/token` are 501 placeholders that
-		// exist solely so the discovery-advertised URLs
-		// resolve. See `handlers::authorize` /
-		// `handlers::token` for the rationale.
+		// `/authorize` is a 501 placeholder—the kit does not
+		// run authorisation flows, so the URL advertised in
+		// discovery resolves to "not implemented".
 		.route("/authorize", get(handlers::authorize))
-		.route("/token", post(handlers::token));
+		// `/token` implements RFC 8693 token exchange; see
+		// `token::token` for the contract.
+		.route("/token", post(token::token));
 	if state.admin_secret.is_some() {
 		router = router.route("/mint", post(mint::mint));
 	}

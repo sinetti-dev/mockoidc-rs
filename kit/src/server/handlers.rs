@@ -33,14 +33,14 @@ const JWT_ONLY_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];
 /// guarantee a discovery consumer needs to chase the rest of the
 /// endpoints from here.
 ///
-/// `authorization_endpoint` and `token_endpoint` are advertised
-/// to satisfy strict spec-schema validators (OIDC Discovery 1.0 §3
-/// lists both as REQUIRED). The endpoints themselves return 501
-/// Not Implemented—the kit does not run authorisation code or
-/// token-exchange flows—so a consumer that follows discovery and
-/// tries to use them gets a clear, spec-defined failure rather
-/// than the discovery-doc rejection that omitting the fields
-/// would produce.
+/// `authorization_endpoint` is advertised to satisfy strict
+/// spec-schema validators (OIDC Discovery 1.0 §3 lists it as
+/// REQUIRED) even though the kit does not run authorisation
+/// flows; it 501s on every request.
+///
+/// `token_endpoint` is fully implemented for RFC 8693 token
+/// exchange. `grant_types_supported` advertises that exchange
+/// grant so consumers know what `/token` will accept.
 pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
 	let issuer_url = state.issuer_url.as_str();
 	Json(json!({
@@ -52,6 +52,8 @@ pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
 		"id_token_signing_alg_values_supported": ["RS256"],
 		"response_types_supported": ["id_token"],
 		"subject_types_supported": ["public"],
+		"grant_types_supported": ["urn:ietf:params:oauth:grant-type:token-exchange"],
+		"token_endpoint_auth_methods_supported": ["none"],
 	}))
 }
 
@@ -62,16 +64,6 @@ pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
 /// HTTP status rather than 404, which would suggest the
 /// endpoint is missing entirely.
 pub(super) async fn authorize() -> StatusCode {
-	StatusCode::NOT_IMPLEMENTED
-}
-
-/// Placeholder for `token_endpoint`. Always returns 501 Not
-/// Implemented for the same reason as `authorize`. A future
-/// slice may replace this with a real handler (e.g. for
-/// RFC 8693 token exchange); until then the placeholder keeps
-/// the discovery doc honest about every advertised endpoint
-/// resolving to *something*.
-pub(super) async fn token() -> StatusCode {
 	StatusCode::NOT_IMPLEMENTED
 }
 

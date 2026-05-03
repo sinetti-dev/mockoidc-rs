@@ -110,6 +110,28 @@ async fn discovery_advertises_required_endpoints() {
 	// `public` (i.e. unhashed `sub`) is the common default. The
 	// mock does not implement pairwise subject identifiers.
 	assert_eq!(document["subject_types_supported"], json!(["public"]));
+
+	// `grant_types_supported` advertises the RFC 8693
+	// token-exchange grant—the only grant `/token` accepts.
+	// Strict consumers iterate this list to pick a grant they
+	// can use; an empty or missing value would force them to
+	// guess.
+	assert_eq!(
+		document["grant_types_supported"],
+		json!(["urn:ietf:params:oauth:grant-type:token-exchange"]),
+	);
+
+	// `token_endpoint_auth_methods_supported` is `none`
+	// because the kit does not enforce client authentication
+	// at `/token` (the mock validates the inbound subject
+	// token's signature instead). Advertising `none` keeps
+	// strict consumers from defaulting to
+	// `client_secret_basic` and failing on missing
+	// credentials.
+	assert_eq!(
+		document["token_endpoint_auth_methods_supported"],
+		json!(["none"]),
+	);
 }
 
 /// Verifies the JWKS is reachable, contains exactly one signing
@@ -256,28 +278,6 @@ async fn placeholder_authorization_endpoint_returns_501() {
 	let response = reqwest::get(format!("{}/authorize", issuer.issuer()))
 		.await
 		.expect("fetch /authorize");
-
-	assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-}
-
-/// `POST /token` is a 501 placeholder for the same reason as
-/// `/authorize`. Currently the kit mints tokens via the builder
-/// API or `/mint`, never via authorisation-code redemption or
-/// token exchange. A future slice may replace the placeholder
-/// with a real handler (e.g. for RFC 8693); the test will fail
-/// at that point and force the implementer to either update
-/// the assertion or split a new test out for the real
-/// behaviour.
-#[tokio::test]
-async fn placeholder_token_endpoint_returns_501() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
-	let client = reqwest::Client::new();
-
-	let response = client
-		.post(format!("{}/token", issuer.issuer()))
-		.send()
-		.await
-		.expect("post /token");
 
 	assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
 }
