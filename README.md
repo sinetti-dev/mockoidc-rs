@@ -2,12 +2,13 @@
 
 A lightweight OIDC issuer for Rust integration tests. Targets the read-only surface of the `OpenID` Connect Core/Discovery 1.0 spec (`/.well-known/openid-configuration`, JWKS, `/userinfo`) plus an admin-gated `/mint` endpoint for non-Rust test clients.
 
-The project ships as a Cargo workspace with two crates:
+The project ships as a Cargo workspace with three crates:
 
 | Path       | Package            | Purpose                                                                            |
 |---         |---                 |---                                                                                 |
 | `kit/`     | `mockoidc-kit`     | Library API. Embed in a tokio test, get a runnable issuer.                         |
 | `console/` | `mockoidc-console` | Binary `mockoidc`. Standalone issuer for sidecar / container test deployments.     |
+| `spin/`    | `mockoidc-spin`    | Spin component (`wasm32-wasip1`). Deploy as a Spin app or via SpinKube to a k8s cluster. |
 
 ## Embedded usage (Rust integration tests)
 
@@ -150,6 +151,26 @@ Three ready-to-run configs ship in [`console/examples/`](console/examples/):
 - [`sidecar.toml`](console/examples/sidecar.toml) — minimal sidecar setup.
 - [`sidecar-with-mint.toml`](console/examples/sidecar-with-mint.toml) — adds the admin `/mint` endpoint.
 - [`sidecar-with-tls.toml`](console/examples/sidecar-with-tls.toml) — serves HTTPS via rustls (requires the `tls` cargo feature).
+
+## Spin deployment
+
+For deploying mockoidc as a Spin component (locally via `spin up` or in-cluster via SpinKube), see [`spin/spin.toml`](spin/spin.toml) and [`spin/k8s/sample-app.yaml`](spin/k8s/sample-app.yaml).
+
+Build the component:
+
+```sh
+cargo build -p mockoidc-spin --target wasm32-wasip1 --release
+```
+
+Run locally:
+
+```sh
+spin up --from spin/spin.toml --variable issuer_url=http://127.0.0.1:3000
+```
+
+Configuration is read from Spin variables: `issuer_url` (required), `audience` (default `mockoidc`), `admin_secret` (empty disables `/mint`). The RSA keypair persists in Spin's default KV store across cold starts; deleting the KV slot rotates it on the next request—useful for testing verifier behaviour through key rotations.
+
+The same kit's pure-logic surface (signer, claim builders, response builders) is shared with the native console, so tokens minted by one backend verify cleanly against the other.
 
 ## HTTPS
 

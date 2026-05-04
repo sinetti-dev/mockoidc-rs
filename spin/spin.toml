@@ -1,0 +1,66 @@
+# Spin application manifest for mockoidc.
+#
+# Build the wasm component and run locally:
+#
+#   cargo build -p mockoidc-spin --target wasm32-wasip1 --release
+#   spin up --from spin/spin.toml \
+#     --variable issuer_url=http://127.0.0.1:3000
+#
+# Then hit endpoints just like the native console:
+#
+#   curl http://127.0.0.1:3000/.well-known/openid-configuration
+#   curl http://127.0.0.1:3000/jwks
+#
+# The keypair persists in Spin's default KV store across `spin
+# up` invocations of the same application directory; deleting
+# the KV slot is the rotation trigger (see issue #1's
+# acceptance criteria).
+
+spin_manifest_version = 2
+
+[application]
+name = "mockoidc"
+version = "0.0.0"
+authors = ["Sinetti"]
+description = "Mock OpenID Connect issuer for integration tests, served as a Spin component"
+
+# Application-level variables. The runtime resolves these from
+# `--variable name=value` flags, environment, or
+# `application.variables` defaults; the component template
+# below references them by name. `issuer_url` has no default
+# because there is no sensible fallback for a long-running
+# deployment.
+[variables]
+issuer_url = { required = true }
+audience = { default = "mockoidc" }
+admin_secret = { default = "" }
+
+# Single HTTP trigger that catches every path; the component's
+# `handle` function dispatches on method+path internally.
+[[trigger.http]]
+route = "/..."
+component = "mockoidc"
+
+[component.mockoidc]
+source = "../target/wasm32-wasip1/release/mockoidc_spin.wasm"
+# Spin KV store the component reads/writes for keypair
+# persistence. The `default` store is the standard local
+# backend in `spin up`; SpinKube deployments map this to
+# whichever backend the cluster operator configures.
+key_value_stores = ["default"]
+
+# Per-component variable bindings. The `{{ name }}` syntax
+# pulls from the application-level `[variables]` section
+# above, which is how values flow from `--variable` flags or
+# SpinKube `SpinApp.spec.variables` into the wasm component.
+[component.mockoidc.variables]
+issuer_url = "{{ issuer_url }}"
+audience = "{{ audience }}"
+admin_secret = "{{ admin_secret }}"
+
+# The component's source file is built by cargo from the
+# workspace root; declaring the build command here lets
+# `spin build` chain it before `spin up`.
+[component.mockoidc.build]
+command = "cargo build -p mockoidc-spin --target wasm32-wasip1 --release"
+workdir = ".."

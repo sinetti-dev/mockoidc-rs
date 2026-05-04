@@ -1,0 +1,80 @@
+# Sample SpinKube manifest for deploying mockoidc in a
+# Kubernetes cluster.
+#
+# Prereqs:
+# - A cluster with SpinKube installed (see https://www.spinkube.dev/).
+# - The mockoidc image pushed to a registry the cluster can pull
+#   from. Build and push with:
+#
+#     spin build --from spin/spin.toml
+#     spin registry push <your-registry>/mockoidc:0.0.0
+#
+# Apply with:
+#
+#   kubectl apply -f spin/k8s/sample-app.yaml
+#
+# Then port-forward and exercise the endpoints:
+#
+#   kubectl port-forward svc/mockoidc 3000:80
+#   curl http://127.0.0.1:3000/.well-known/openid-configuration
+#
+# Substitute the placeholder image reference with the registry
+# path you actually pushed to. The variables shown match the
+# ones the spin.toml manifest declares; tune them for your
+# deployment.
+
+apiVersion: core.spinkube.dev/v1alpha1
+kind: SpinApp
+metadata:
+  name: mockoidc
+  labels:
+    app.kubernetes.io/name: mockoidc
+    app.kubernetes.io/component: oidc-test-issuer
+spec:
+  # Replace with the registry path you push the built image to.
+  # `spin registry push` produces a Wasm OCI artifact; SpinKube
+  # pulls it into the cluster's containerd-shim-spin runtime.
+  image: ghcr.io/sinetti/mockoidc:0.0.0
+  replicas: 1
+
+  # Application-level variables. SpinKube binds these to the
+  # spin.toml `[variables]` block; the component reads them via
+  # `spin_sdk::variables::get(...)`.
+  variables:
+    # Required. The externally advertised issuer URL—the value
+    # discovery puts in the `issuer` field and the `iss` claim
+    # of every minted token. Set to whatever your cluster
+    # service URL is; `mockoidc.default.svc.cluster.local`
+    # works in-cluster, but consumers reaching the mock from
+    # off-cluster need the LoadBalancer / Ingress hostname.
+    - name: issuer_url
+      value: "http://mockoidc.default.svc.cluster.local:80"
+    # Optional. Default `aud` claim for tokens minted via
+    # `/mint` and `/token`. Falls back to "mockoidc" if unset.
+    - name: audience
+      value: "mockoidc"
+    # Optional. Bearer secret guarding `POST /mint`. Empty
+    # disables the route. For real deployments, source from a
+    # Kubernetes Secret via `valueFrom.secretKeyRef` instead
+    # of an inline `value:`.
+    - name: admin_secret
+      value: ""
+
+---
+# Service exposing the SpinApp on cluster port 80, mapped to
+# the wasm container's HTTP trigger port. SpinKube does not
+# create a Service automatically; this is the canonical
+# accompaniment.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mockoidc
+  labels:
+    app.kubernetes.io/name: mockoidc
+spec:
+  selector:
+    core.spinkube.dev/app-name: mockoidc
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
