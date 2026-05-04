@@ -17,6 +17,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
+use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
 use rsa::signature::{RandomizedSigner, SignatureEncoding, Verifier};
 use rsa::traits::PublicKeyParts;
@@ -71,6 +72,11 @@ pub enum SignerError {
 	/// RSA keypair generation failed (typically a broken
 	/// system RNG).
 	KeyGeneration(rsa::Error),
+	/// PKCS#1 DER round-trip failed (`to_pkcs1_der` or
+	/// `from_pkcs1_der`). Used by the Spin path that
+	/// persists the keypair across invocations via Spin KV;
+	/// surfaces both export and import errors.
+	Pkcs1(rsa::pkcs1::Error),
 	/// JSON serialisation of the JWT header or payload
 	/// failed. Unreachable for the kit's own call sites
 	/// (which always pass `serde_json::Value` objects), but
@@ -105,6 +111,7 @@ impl std::fmt::Display for SignerError {
 			Self::KeyGeneration(err) => {
 				write!(formatter, "rsa keypair generation failed: {err}")
 			}
+			Self::Pkcs1(err) => write!(formatter, "rsa pkcs1 der round-trip failed: {err}"),
 			Self::Serialize(err) => write!(formatter, "json serialise/deserialise failed: {err}"),
 			Self::Malformed => write!(formatter, "jwt is not three base64url segments"),
 			Self::BadSignature => write!(formatter, "jwt signature did not verify"),
@@ -122,6 +129,7 @@ impl std::error::Error for SignerError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
 			Self::KeyGeneration(err) => Some(err),
+			Self::Pkcs1(err) => Some(err),
 			Self::Serialize(err) => Some(err),
 			_ => None,
 		}
@@ -151,6 +159,17 @@ impl Signer {
 		let mut rng = rand::thread_rng();
 		let private_key =
 			RsaPrivateKey::new(&mut rng, KEY_BITS).map_err(SignerError::KeyGeneration)?;
+		Ok(Self::from_private_key(kid, private_key))
+	}
+
+	/// Shared construction body for `new` and
+	/// `from_pkcs1_der`. Takes ownership of the private key
+	/// (the `SigningKey` consumes it); derives the
+	/// `VerifyingKey` and the JWK from the matching public
+	/// key. Lifted out so the keygen and DER-restore paths
+	/// agree byte-for-byte on JWK construction and
+	/// signing-key wiring.
+	fn from_private_key(kid: String, private_key: RsaPrivateKey) -> Self {
 		let public_key = RsaPublicKey::from(&private_key);
 
 		// JWK is built from the public modulus and exponent.
@@ -161,19 +180,61 @@ impl Signer {
 		let public_jwk = build_jwk(&kid, &modulus, &exponent);
 
 		// `SigningKey<Sha256>` consumes the private key;
-		// `VerifyingKey<Sha256>` consumes the public key. The
-		// signing key's `verifying_key()` method would also
-		// work, but constructing both directly keeps the type
-		// path obvious.
+		// `VerifyingKey<Sha256>` consumes the public key.
 		let signing_key = SigningKey::<Sha256>::new(private_key);
 		let verifying_key = VerifyingKey::<Sha256>::new(public_key);
 
-		Ok(Self {
+		Self {
 			signing_key,
 			verifying_key,
 			public_jwk,
 			kid,
-		})
+		}
+	}
+
+	/// Restores a `Signer` from a previously generated RSA
+	/// private key in PKCS#1 DER form, paired with the `kid`
+	/// it should advertise. Used by the Spin component to
+	/// rehydrate the issuer's signing key from KV across
+	/// invocations: a Spin component is a fresh process per
+	/// request, so generating a new key every time would
+	/// invalidate every previously minted token.
+	///
+	/// # Errors
+	///
+	/// `SignerError::Pkcs1` if the bytes are not a valid
+	/// PKCS#1 DER-encoded RSA private key.
+	pub fn from_pkcs1_der(kid: String, pkcs1_der: &[u8]) -> Result<Self, SignerError> {
+		let private_key = RsaPrivateKey::from_pkcs1_der(pkcs1_der).map_err(SignerError::Pkcs1)?;
+		Ok(Self::from_private_key(kid, private_key))
+	}
+
+	/// Exports the signing key in PKCS#1 DER form. Round-trips
+	/// with `from_pkcs1_der`, suitable for storing in a
+	/// key-value backend (Spin KV, etc.). Sensitive material;
+	/// the caller is responsible for the storage's
+	/// confidentiality.
+	///
+	/// # Errors
+	///
+	/// `SignerError::Pkcs1` if the underlying `rsa` crate
+	/// rejects its own key during DER encoding (an internal
+	/// bug; effectively unreachable).
+	pub fn to_pkcs1_der(&self) -> Result<Vec<u8>, SignerError> {
+		self.signing_key
+			.as_ref()
+			.to_pkcs1_der()
+			.map(|der| der.as_bytes().to_vec())
+			.map_err(SignerError::Pkcs1)
+	}
+
+	/// Returns the `kid` embedded in the JWK and every signed
+	/// token's header. Useful for the Spin component, which
+	/// stores the kid alongside the keypair in KV and reads
+	/// both back on cold start.
+	#[must_use]
+	pub fn kid(&self) -> &str {
+		&self.kid
 	}
 
 	/// Returns a JWKS containing the single signing key. Cloned

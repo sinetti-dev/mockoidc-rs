@@ -29,10 +29,29 @@ workspace = true
 mockoidc-kit = { path = "../kit", default-features = false, version = "0.0.0" }
 
 # Spin SDK: the `#[http_component]` macro that exports the wasm
-# entry point, the HTTP request/response types, and the
+# entry point, the HTTP request/response types, the
 # `key_value::Store` wrapper used to persist the issuer's
-# keypair across requests (Spin components are stateless across
-# invocations otherwise). Slice B uses only the macro and the
-# response builder; slice C will reach for `key_value` and
-# request introspection.
+# keypair across invocations (Spin components are stateless
+# otherwise), and the `variables` module used to read
+# operator-supplied configuration (`issuer_url`,
+# `admin_secret`, `audience`).
 spin-sdk = "3"
+
+# Serde for deriving `Deserialize` on the request body
+# structs (`MintRequest`, `UserinfoForm`, `TokenForm`).
+serde = { version = "1", features = ["derive"] }
+
+# JSON construction for response bodies.
+serde_json = "1"
+
+# Form-encoded body parsing for `POST /userinfo` (RFC 6750 §2.2
+# `access_token` form parameter) and `POST /token` (RFC 8693
+# token-exchange request body). Pulling `serde_urlencoded`
+# directly mirrors what axum uses internally; using it here
+# keeps the call sites obvious.
+serde_urlencoded = "0.7"
+
+# Composite error type the Spin SDK's HTTP component contract
+# expects. The handler returns `anyhow::Result<impl IntoResponse>`,
+# and unrecoverable errors bubble up to the runtime as a 500.
+anyhow = "1"
