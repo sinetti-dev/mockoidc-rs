@@ -1,0 +1,107 @@
+# GitLab CI/CD configuration for mockoidc-rs.
+#
+# Located at `.gitlab/ci.yaml` per Sinetti convention (symmetry
+# with `.github/workflows/`). Requires the GitLab project
+# setting `Settings > CI/CD > General pipelines > CI/CD
+# configuration file` to point at `.gitlab/ci.yaml`. The
+# default `.gitlab-ci.yml` lookup will not find this file.
+#
+# Pipeline shape:
+#
+# - `check` stage runs the format gate plus three lint runs
+#   (default features, no-default-features, tls) so a typo in
+#   either backend stops the pipeline before the slow build
+#   and test stages start.
+# - `test` runs the full native integration suite, including
+#   the kit's `tls` feature so the rcgen-backed self-signed
+#   TLS test executes.
+# - `build` produces the wasm artefact for downstream Spin /
+#   SpinKube deployments.
+#
+# Job names describe purpose (`lint`, `format`, `test`,
+# `build`), not the tool that runs them. Variants within a
+# group are colon-separated (`lint:default`, `lint:tls`,
+# `build:wasm`) so the GitLab pipeline UI collapses them into
+# one badge per group.
+
+default:
+  # Pinned to the latest stable Rust at the time of writing
+  # (2026-05-04). Refresh this on each CI revision rather than
+  # using `:latest`, so pipeline behaviour stays reproducible
+  # across runs.
+  image: rust:1.95
+  before_script:
+    - rustup component add clippy rustfmt
+    - rustup target add wasm32-wasip1
+  cache:
+    key:
+      files:
+        - Cargo.lock
+    paths:
+      - .cargo/registry
+      - target
+
+stages:
+  - check
+  - test
+  - build
+
+variables:
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+# Format gate. Cheapest job; runs first so a format violation
+# fails the pipeline before any compilation happens.
+format:
+  stage: check
+  script:
+    - cargo fmt --all -- --check
+
+# Default-feature lint: native axum HTTP layer plus the
+# console binary. Mirrors what every native-build consumer
+# sees.
+lint:default:
+  stage: check
+  script:
+    - cargo clippy --workspace --all-targets -- -D warnings
+
+# Pure-logic lint: kit with `--no-default-features`. The
+# `mockoidc-spin` crate depends on this surface; a regression
+# that re-introduces an axum/tokio import here would only
+# surface on this job, not on the default-feature lint run.
+lint:no-default:
+  stage: check
+  script:
+    - cargo clippy -p mockoidc-kit --no-default-features --all-targets -- -D warnings
+
+# TLS lint: kit with `tls` feature, which pulls `axum-server`
+# + `rustls`. Console picks up the feature transitively via
+# `mockoidc-console/tls`.
+lint:tls:
+  stage: check
+  script:
+    - cargo clippy --workspace --all-targets --features mockoidc-console/tls -- -D warnings
+
+# Native test suite. Includes the kit's `tls` feature so the
+# `rcgen`-backed self-signed TLS test runs in CI; without the
+# feature `kit/tests/tls.rs` is `cfg`-gated out and the TLS
+# round-trip would only be verified on operator laptops.
+test:native:
+  stage: test
+  script:
+    - cargo test --workspace --features mockoidc-console/tls
+
+# Wasm build. Verifies that `mockoidc-spin` and its kit
+# dependency (with `--no-default-features` transitively)
+# compile to `wasm32-wasip1`. The artefact is uploaded so
+# downstream CI/CD pipelines can pull it without rebuilding.
+build:wasm:
+  stage: build
+  script:
+    - cargo build -p mockoidc-spin --target wasm32-wasip1 --release
+  artifacts:
+    name: mockoidc-spin-wasm-$CI_COMMIT_SHORT_SHA
+    paths:
+      - target/wasm32-wasip1/release/mockoidc_spin.wasm
+    expire_in: 1 week
