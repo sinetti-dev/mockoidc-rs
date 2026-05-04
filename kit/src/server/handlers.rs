@@ -16,45 +16,24 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
+
+use crate::discovery::discovery_document;
+use crate::userinfo::strip_jwt_only_claims;
 
 use super::{AppState, HandlerError, extract_bearer};
-
-/// JWT-only claim names that are stripped from the userinfo
-/// response. These describe a token's lifecycle (where it came
-/// from, who it's for, when it expires) rather than the
-/// subject's attributes; including them in `/userinfo` would muddy the
-/// response and risk leaking lifecycle metadata into downstream
-/// systems that copy userinfo into headers or logs.
-const JWT_ONLY_CLAIMS: &[&str] = &["iss", "aud", "exp", "iat", "nbf", "jti"];
 
 /// Serves the discovery document. Every URL is absolute and rooted
 /// at the issuer URL the caller bound at startup, which is the only
 /// guarantee a discovery consumer needs to chase the rest of the
 /// endpoints from here.
 ///
-/// `authorization_endpoint` is advertised to satisfy strict
-/// spec-schema validators (OIDC Discovery 1.0 §3 lists it as
-/// REQUIRED) even though the kit does not run authorisation
-/// flows; it 501s on every request.
-///
-/// `token_endpoint` is fully implemented for RFC 8693 token
-/// exchange. `grant_types_supported` advertises that exchange
-/// grant so consumers know what `/token` will accept.
+/// Serves the discovery document. Defers to
+/// `crate::discovery::discovery_document` so the response shape
+/// is shared with every other backend (notably the
+/// `mockoidc-spin` component).
 pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
-	let issuer_url = state.issuer_url.as_str();
-	Json(json!({
-		"issuer": issuer_url,
-		"authorization_endpoint": format!("{issuer_url}/authorize"),
-		"token_endpoint": format!("{issuer_url}/token"),
-		"jwks_uri": format!("{issuer_url}/jwks"),
-		"userinfo_endpoint": format!("{issuer_url}/userinfo"),
-		"id_token_signing_alg_values_supported": ["RS256"],
-		"response_types_supported": ["id_token"],
-		"subject_types_supported": ["public"],
-		"grant_types_supported": ["urn:ietf:params:oauth:grant-type:token-exchange"],
-		"token_endpoint_auth_methods_supported": ["none"],
-	}))
+	Json(discovery_document(&state.issuer_url))
 }
 
 /// Placeholder for `authorization_endpoint`. Always returns
@@ -140,7 +119,9 @@ pub(super) async fn userinfo_post(
 /// returns its claims with the JWT-lifecycle claims stripped.
 /// Shared by `userinfo_get` and `userinfo_post` so the two
 /// methods cannot diverge on what counts as a valid token or
-/// what the response shape looks like.
+/// what the response shape looks like. Stripping itself is
+/// delegated to `crate::userinfo::strip_jwt_only_claims` so
+/// every backend produces the same response shape.
 fn verify_and_strip(state: &AppState, token: &str) -> Result<Value, HandlerError> {
 	let mut claims = state
 		.signer
@@ -148,17 +129,4 @@ fn verify_and_strip(state: &AppState, token: &str) -> Result<Value, HandlerError
 		.map_err(|_| HandlerError::Unauthorized)?;
 	strip_jwt_only_claims(&mut claims);
 	Ok(claims)
-}
-
-/// Removes `JWT_ONLY_CLAIMS` from a JSON object in place. Does
-/// nothing if the value is not an object; that case is
-/// unreachable for tokens this issuer mints (RFC 7519 requires
-/// JWT payloads to be objects), so silently no-op'ing is
-/// preferable to panicking.
-fn strip_jwt_only_claims(value: &mut Value) {
-	if let Value::Object(object) = value {
-		for claim in JWT_ONLY_CLAIMS {
-			object.remove(*claim);
-		}
-	}
 }

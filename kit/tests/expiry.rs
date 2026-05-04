@@ -15,6 +15,8 @@
 //! the unconfigured one-hour case; this file owns the override
 //! and rejection-path coverage.
 
+#![cfg(feature = "native")]
+
 use std::time::{Duration, SystemTime};
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};

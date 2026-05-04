@@ -13,28 +13,49 @@ categories.workspace = true
 [lints]
 workspace = true
 
+# The runnable kit example uses `MockIssuer`, which only exists
+# under the `native` feature. Marking it `required-features`
+# tells cargo to skip the example when the feature is off (e.g.
+# `cargo build --no-default-features`) instead of failing the
+# build.
+[[example]]
+name = "embedded"
+required-features = ["native"]
+
 [features]
-# Off by default. Enabling pulls in `axum-server` and the rustls
-# stack so the issuer can serve HTTPS via `StartOptions::with_tls`.
-# Verifiers that refuse plain-HTTP issuer URLs (some
-# `lua-resty-openidc` deployments, Spring Security with
-# `https-only` defaults) need this; everyone else stays on the
-# leaner default build.
+# `native` is the existing axum/tokio HTTP backend. Enabled by
+# default so existing consumers of `MockIssuer` build unchanged.
+# Disabling (`--no-default-features`) reduces the kit to its
+# pure-logic surface—`Signer`, `SubjectBuilder`, the discovery
+# and userinfo response builders—which is what the
+# `mockoidc-spin` crate (and any future runtime backend) depends
+# on without pulling axum.
+default = ["native"]
+native = ["dep:axum", "dep:tokio"]
+
+# `tls` adds rustls-backed HTTPS to the native backend via
+# `StartOptions::with_tls`. Implies `native`—HTTPS only makes
+# sense alongside the axum HTTP server. Verifiers that refuse
+# plain-HTTP issuer URLs (some `lua-resty-openidc` deployments,
+# Spring Security with `https-only` defaults) need this;
+# everyone else stays on the leaner build.
 #
-# We also pull `rustls` as a direct dep (rather than relying on
-# the transitive pull through `axum-server`) so we can pin its
+# We pull `rustls` as a direct dep (rather than relying on the
+# transitive pull through `axum-server`) so we can pin its
 # default `CryptoProvider` to the ring backend. rustls 0.23
 # refuses to pick a provider implicitly; without the explicit
 # install the server panics on the first TLS handshake.
-tls = ["dep:axum-server", "dep:rustls"]
+tls = ["native", "dep:axum-server", "dep:rustls"]
 
 [dependencies]
-# Axum HTTP server. We use a small slice of its surface—`Router`, `Json`
-# responses, `State` extraction, the `get` route helper—so the kit
-# stays insulated from churn in less-stable axum APIs. Pinned to 0.8
-# because that is the current major and we have no need to track
-# pre-release tags.
-axum = "0.8"
+# Axum HTTP server. Optional and pulled only by the `native`
+# feature, so a `--no-default-features` build (e.g. for the
+# `mockoidc-spin` crate) skips the axum compile cost entirely.
+# We use a small slice of axum's surface—`Router`, `Json`
+# responses, `State` extraction, the `get` route helper—so the
+# kit stays insulated from churn in less-stable axum APIs.
+# Pinned to 0.8 because that is the current major.
+axum = { version = "0.8", optional = true }
 
 # Optional TLS-aware server, gated behind the `tls` feature.
 # `axum-server` 0.7 supports axum 0.8 and exposes `from_tcp_rustls`,
@@ -100,15 +121,14 @@ serde = { version = "1", features = ["derive"] }
 # the kit's surface.
 serde_json = "1"
 
-# Tokio async runtime. We enable a deliberately narrow feature
-# slice: `macros` for `#[tokio::main]` / `#[tokio::test]` (used by
-# the `console` binary and integration tests respectively), `net`
-# for the `TcpListener` that backs the issuer's HTTP server, and
-# `rt-multi-thread` for the test runtime scheduler. `full` is
+# Tokio async runtime. Optional and pulled only by the `native`
+# feature; pure-logic builds (Spin / wasm32-wasip1) get the
+# synchronous `Signer::new` and skip tokio entirely. The narrow
+# feature slice (`macros`, `net`, `rt-multi-thread`) covers what
+# the axum HTTP server and integration tests need; `full` is
 # avoided because the mock has no need for timers, signals, or
-# process management, and `full` would pull dependencies we never
-# call into.
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+# process management.
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"], optional = true }
 
 [dev-dependencies]
 # HTTP client used by integration tests to fetch discovery, JWKS,

@@ -21,6 +21,8 @@
 //!    expires-in to one hour) so a bare `{"sub":"..."}` body
 //!    still produces a usable token.
 
+#![cfg(feature = "native")]
+
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use mockoidc_kit::{MockIssuer, StartOptions};
 use reqwest::StatusCode;

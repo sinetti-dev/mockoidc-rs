@@ -15,6 +15,8 @@
 //!    audience, and preserve non-JWT-lifecycle claims from
 //!    the original.
 
+#![cfg(feature = "native")]
+
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use mockoidc_kit::MockIssuer;
 use reqwest::StatusCode;

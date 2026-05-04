@@ -39,13 +39,13 @@ use crate::signer::Signer;
 /// Default `aud` claim. Generic enough to be unsurprising in any
 /// test context; tests that need a specific audience override via
 /// `SubjectBuilder::audience`.
-pub(crate) const DEFAULT_AUDIENCE: &str = "mockoidc";
+pub const DEFAULT_AUDIENCE: &str = "mockoidc";
 
 /// Default token lifetime. One hour is a common access-token
 /// default, long enough that no normal test should hit the `exp`
 /// cliff during a single run. Tests can override per-call with
 /// `SubjectBuilder::expires_in`.
-pub(crate) const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
+pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// Builder for an ID token. Returned from
 /// `MockIssuer::subject`. Borrows the issuer's signer and
@@ -65,10 +65,12 @@ pub struct SubjectBuilder<'kit> {
 }
 
 impl<'kit> SubjectBuilder<'kit> {
-	/// Crate-internal constructor used by
-	/// `MockIssuer::subject`. Public callers go through that
-	/// entry point.
-	pub(crate) fn new(signer: &'kit Signer, issuer_url: &'kit str, sub: String) -> Self {
+	/// Constructs a builder bound to the given signer and
+	/// issuer URL. Native callers usually go through
+	/// `MockIssuer::subject`; out-of-crate callers (notably
+	/// the `mockoidc-spin` component) construct one directly.
+	#[must_use]
+	pub fn new(signer: &'kit Signer, issuer_url: &'kit str, sub: String) -> Self {
 		Self {
 			signer,
 			issuer_url,
@@ -166,12 +168,12 @@ impl<'kit> SubjectBuilder<'kit> {
 /// match the `SubjectBuilder` knobs one-for-one so a future
 /// `/mint` request body can be built from a `TokenSpec` without
 /// translation work.
-pub(crate) struct TokenSpec {
-	pub(crate) sub: String,
-	pub(crate) audience: String,
-	pub(crate) issued_at: SystemTime,
-	pub(crate) lifetime: Duration,
-	pub(crate) claims: BTreeMap<String, Value>,
+pub struct TokenSpec {
+	pub sub: String,
+	pub audience: String,
+	pub issued_at: SystemTime,
+	pub lifetime: Duration,
+	pub claims: BTreeMap<String, Value>,
 }
 
 /// Builds and signs an ID token. Shared by `SubjectBuilder::mint_id_token`
@@ -187,7 +189,8 @@ pub(crate) struct TokenSpec {
 /// error rather than a runtime condition tests should recover
 /// from; a `Result` return would only push that judgement onto
 /// every caller.
-pub(crate) fn mint_id_token(signer: &Signer, issuer_url: &str, spec: TokenSpec) -> String {
+#[must_use]
+pub fn mint_id_token(signer: &Signer, issuer_url: &str, spec: TokenSpec) -> String {
 	let issued_at_secs = spec
 		.issued_at
 		.duration_since(UNIX_EPOCH)

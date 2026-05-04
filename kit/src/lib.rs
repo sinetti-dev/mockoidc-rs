@@ -38,17 +38,19 @@
 //! `too_many_lines` budget), not to be reused independently.
 
 #![forbid(unsafe_code)]
-// `module_name_repetitions` fires on `signer::Signer`, but the type
-// is `pub(crate)` and never appears in a public path, so the
-// repetition is invisible to consumers of the crate.
 #![allow(clippy::module_name_repetitions)]
 
+pub mod discovery;
+pub mod userinfo;
+
+#[cfg(feature = "native")]
 mod server;
 mod signer;
 mod subject;
 
 #[cfg(feature = "tls")]
 pub use server::TlsConfig;
+#[cfg(feature = "native")]
 pub use server::{MockIssuer, StartError, StartOptions};
-pub use signer::SignerError;
-pub use subject::SubjectBuilder;
+pub use signer::{DEFAULT_KID, Signer, SignerError};
+pub use subject::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, SubjectBuilder, TokenSpec, mint_id_token};

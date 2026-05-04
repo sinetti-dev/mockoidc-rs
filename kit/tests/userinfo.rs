@@ -19,6 +19,8 @@
 //!    the response is purely a user-attribute document and not
 //!    a re-encoded copy of the token's lifecycle metadata.
 
+#![cfg(feature = "native")]
+
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use mockoidc_kit::MockIssuer;
 use reqwest::StatusCode;

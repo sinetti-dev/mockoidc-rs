@@ -6,6 +6,8 @@
 //! implicitly via `start()`, so this file owns the override
 //! behaviour.
 
+#![cfg(feature = "native")]
+
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use mockoidc_kit::{MockIssuer, StartOptions};
 use serde_json::Value;

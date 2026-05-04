@@ -16,6 +16,8 @@
 //! mints tokens directly via the builder API rather than running
 //! an interactive authorisation flow.
 
+#![cfg(feature = "native")]
+
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use mockoidc_kit::MockIssuer;
 use reqwest::StatusCode;

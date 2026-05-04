@@ -233,12 +233,31 @@ impl MockIssuer {
 	/// Returns `StartError::Signer` if RSA keypair generation
 	/// fails. Returns `StartError::Io` if binding to
 	/// `options.listen` fails.
+	///
+	/// # Panics
+	///
+	/// Panics if the keygen `spawn_blocking` task itself
+	/// panics or is cancelled. Keypair generation never panics
+	/// in practice—the only failure modes are propagated as
+	/// `SignerError`—so this branch is unreachable absent a
+	/// runtime bug.
 	pub async fn start_with(options: StartOptions) -> Result<Self, StartError> {
 		let kid = options
 			.kid
 			.clone()
 			.unwrap_or_else(|| DEFAULT_KID.to_string());
-		let signer = Arc::new(Signer::new(kid).await?);
+		// `Signer::new` is synchronous and CPU-bound (RSA
+		// keygen takes 50-200 ms). We offload it to the tokio
+		// blocking pool so the caller's runtime stays
+		// responsive during startup. Sync keygen lives in the
+		// signer module so the same primitive can be called
+		// from runtimes (Spin / wasm32-wasip1) that have no
+		// tokio.
+		let signer = Arc::new(
+			tokio::task::spawn_blocking(move || Signer::new(kid))
+				.await
+				.expect("rsa keygen task did not panic")?,
+		);
 
 		// Bind to the requested address. `local_addr()` returns
 		// the actual bound port, which we use to derive the

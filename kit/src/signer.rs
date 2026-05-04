@@ -32,7 +32,7 @@ const KEY_BITS: usize = 2048;
 /// keys, so a fixed default is fine—and tests that need a
 /// specific kid (to assert that a verifier honours the JWT
 /// header's `kid` field) override via the start option.
-pub(crate) const DEFAULT_KID: &str = "mockoidc-key-1";
+pub const DEFAULT_KID: &str = "mockoidc-key-1";
 
 /// Holds the signing key in the format `jsonwebtoken` wants for
 /// issuance, a matching decoding key for verifying inbound
@@ -42,7 +42,14 @@ pub(crate) const DEFAULT_KID: &str = "mockoidc-key-1";
 /// the private key itself is dropped afterwards because it is no
 /// longer needed. `kid` is the key identifier embedded in the
 /// JWK and every signed token's header.
-pub(crate) struct Signer {
+///
+/// Public so callers outside the kit (notably the `mockoidc-spin`
+/// crate, which wraps the same primitives behind a Spin HTTP
+/// component) can construct and use one without going through
+/// `MockIssuer`. Native callers should usually go through
+/// `MockIssuer` instead—it bundles the signer with an HTTP
+/// server.
+pub struct Signer {
 	encoding_key: EncodingKey,
 	decoding_key: DecodingKey,
 	public_jwk: Value,
@@ -108,30 +115,25 @@ impl Signer {
 	/// exponent), and the public JWK (JSON for the JWKS
 	/// endpoint).
 	///
-	/// Async because keypair generation is CPU-bound and
-	/// typically takes 50-200 ms on modern hardware—long
-	/// enough to noticeably stall a single-threaded executor.
-	/// We offload it to the tokio blocking pool via
-	/// `spawn_blocking` so the caller's runtime stays
-	/// responsive during startup.
-	pub(crate) async fn new(kid: String) -> Result<Self, SignerError> {
-		// `spawn_blocking` returns a `JoinHandle` whose
-		// `JoinError` only fires if the task panics or is
-		// cancelled. Keypair generation never panics in
-		// practice (the only failure modes are propagated as
-		// `SignerError`), so we surface a `JoinError` as a
-		// panic message rather than threading it through
-		// `SignerError`.
-		tokio::task::spawn_blocking(move || Self::generate_blocking(kid))
-			.await
-			.expect("rsa keygen task did not panic")
-	}
-
-	/// Synchronous body of `new`. Lifted out of the async
-	/// wrapper so it can be called from `spawn_blocking`
-	/// without inheriting the async context. Exists only as
-	/// the body the blocking pool runs.
-	fn generate_blocking(kid: String) -> Result<Self, SignerError> {
+	/// Synchronous and CPU-bound. Keypair generation typically
+	/// takes 50-200 ms on modern hardware—long enough to
+	/// noticeably stall a single-threaded async executor.
+	/// Native callers (`MockIssuer::start_with`) wrap this in
+	/// `tokio::task::spawn_blocking` to keep their runtime
+	/// responsive; `wasm32-wasip1` and Spin callers run it
+	/// directly because their runtime model is request-driven
+	/// rather than long-lived task scheduling.
+	///
+	/// # Errors
+	///
+	/// `SignerError::KeyGeneration` if the system RNG fails
+	/// (vanishingly rare). `SignerError::Encoding` if the
+	/// freshly generated key fails to serialise as PKCS#1 DER
+	/// (an internal `rsa` bug). `SignerError::Decoding` if
+	/// `jsonwebtoken` rejects the verification-key components
+	/// we just generated and base64-encoded ourselves
+	/// (unreachable in practice).
+	pub fn new(kid: String) -> Result<Self, SignerError> {
 		// `rand::thread_rng()` from rand 0.8 satisfies `rsa`
 		// 0.9's `CryptoRngCore` bound via the shared `rand_core`
 		// 0.6.
@@ -168,16 +170,24 @@ impl Signer {
 	/// Returns a JWKS containing the single signing key. Cloned
 	/// per call because tests run concurrently and we don't want
 	/// them sharing a serde tree by reference.
-	pub(crate) fn jwks(&self) -> Value {
+	#[must_use]
+	pub fn jwks(&self) -> Value {
 		json!({ "keys": [self.public_jwk.clone()] })
 	}
 
 	/// Signs the given claims tree as an RS256 JWT with the
-	/// static `kid`. The `claims` value must be a JSON
+	/// configured `kid`. The `claims` value must be a JSON
 	/// object—token payloads are always objects per RFC 7519.
 	/// The caller honours that invariant; `jsonwebtoken` will
 	/// produce a runtime error otherwise.
-	pub(crate) fn sign(&self, claims: &Value) -> Result<String, jsonwebtoken::errors::Error> {
+	///
+	/// # Errors
+	///
+	/// Returns the underlying `jsonwebtoken::errors::Error` if
+	/// signing fails. Surfacing the upstream error type keeps
+	/// the kit thin; callers can match on `ErrorKind` or wrap
+	/// it.
+	pub fn sign(&self, claims: &Value) -> Result<String, jsonwebtoken::errors::Error> {
 		let mut header = Header::new(Algorithm::RS256);
 		header.kid = Some(self.kid.clone());
 		encode(&header, claims, &self.encoding_key)
@@ -191,7 +201,13 @@ impl Signer {
 	/// strict `aud` check here would reject access tokens that
 	/// were minted for a different relying party than the test
 	/// happens to have configured.
-	pub(crate) fn verify(
+	///
+	/// # Errors
+	///
+	/// Returns the underlying `jsonwebtoken::errors::Error` if
+	/// verification fails (signature mismatch, wrong issuer,
+	/// expired token, malformed JWT).
+	pub fn verify(
 		&self,
 		token: &str,
 		expected_issuer: &str,
