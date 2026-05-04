@@ -1,0 +1,38 @@
+[package]
+name = "mockoidc-spin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Spin component exposing mockoidc as an HTTP-triggered Wasm app"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+# Spin loads HTTP components as `cdylib` Wasm modules. We do not
+# also build an `rlib` here because the crate has no in-Rust
+# consumers—every entry point goes through the Spin runtime via
+# the `#[http_component]` macro export.
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# The kit hosts the pure-logic surface (`Signer`, `SubjectBuilder`,
+# `discovery::discovery_document`, `userinfo::strip_jwt_only_claims`,
+# `mint_id_token`). `default-features = false` strips the axum HTTP
+# layer so the wasm32-wasip1 build does not try to compile axum or
+# tokio (neither targets wasm cleanly).
+mockoidc-kit = { path = "../kit", default-features = false, version = "0.0.0" }
+
+# Spin SDK: the `#[http_component]` macro that exports the wasm
+# entry point, the HTTP request/response types, and the
+# `key_value::Store` wrapper used to persist the issuer's
+# keypair across requests (Spin components are stateless across
+# invocations otherwise). Slice B uses only the macro and the
+# response builder; slice C will reach for `key_value` and
+# request introspection.
+spin-sdk = "3"

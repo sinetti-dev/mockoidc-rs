@@ -1,24 +1,28 @@
 //! RSA keypair, JWT signing, JWK publication.
 //!
-//! The signer owns the issuer's signing key for the lifetime of a
-//! single `MockIssuer`. We generate a fresh 2048-bit RSA key on
-//! every `start()` so two issuers running in the same test process
-//! never share keys—any cross-contamination would be a test bug
-//! worth catching.
+//! The signer owns the issuer's signing key for the lifetime
+//! of a single `MockIssuer` (or, on the Spin path, for the
+//! lifetime of one cold start before the keypair is re-read
+//! from KV). We generate a fresh 2048-bit RSA key on every
+//! `new()` so two issuers running in the same test process
+//! never share keys—any cross-contamination would be a test
+//! bug worth catching.
 //!
-//! The module's public surface is intentionally small: `new`,
-//! `sign`, `verify`, `jwks`. The signer holds both an
-//! `EncodingKey` (for issuance) and a `DecodingKey` (for
-//! verification) derived from the same RSA keypair, so the
-//! `/userinfo` handler can validate inbound bearers without
-//! re-fetching its own JWKS.
+//! The module's public surface is small: `new`, `sign`,
+//! `verify`, `jwks`. Hand-rolled JWS via `rsa` + `sha2` +
+//! `base64ct` (rather than `jsonwebtoken`) is what makes this
+//! module compile to `wasm32-wasip1`: jsonwebtoken pulls
+//! `ring`, which fails to build for that target.
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
-use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-use rsa::pkcs1::EncodeRsaPrivateKey;
+use rsa::pkcs1v15::{Signature, SigningKey, VerifyingKey};
+use rsa::signature::{RandomizedSigner, SignatureEncoding, Verifier};
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{Value, json};
+use sha2::Sha256;
 
 /// RSA modulus size in bits. 2048 is the OIDC-recommended minimum
 /// and the common production setting; smaller drops below the
@@ -34,14 +38,13 @@ const KEY_BITS: usize = 2048;
 /// header's `kid` field) override via the start option.
 pub const DEFAULT_KID: &str = "mockoidc-key-1";
 
-/// Holds the signing key in the format `jsonwebtoken` wants for
-/// issuance, a matching decoding key for verifying inbound
-/// bearers (e.g. on the `/userinfo` handler), and a pre-built
-/// JWK in the format JWKS consumers expect. All three are
-/// derived from a single `RsaPrivateKey` at construction time;
-/// the private key itself is dropped afterwards because it is no
-/// longer needed. `kid` is the key identifier embedded in the
-/// JWK and every signed token's header.
+/// Holds the signing primitives (`SigningKey` / `VerifyingKey`,
+/// both bound to SHA-256) and a pre-built JWK in the format
+/// JWKS consumers expect. All three are derived from a single
+/// `RsaPrivateKey` at construction time; the private key
+/// itself is dropped after the signing keys take ownership.
+/// `kid` is the key identifier embedded in the JWK and every
+/// signed token's header.
 ///
 /// Public so callers outside the kit (notably the `mockoidc-spin`
 /// crate, which wraps the same primitives behind a Spin HTTP
@@ -50,36 +53,50 @@ pub const DEFAULT_KID: &str = "mockoidc-key-1";
 /// `MockIssuer` instead—it bundles the signer with an HTTP
 /// server.
 pub struct Signer {
-	encoding_key: EncodingKey,
-	decoding_key: DecodingKey,
+	signing_key: SigningKey<Sha256>,
+	verifying_key: VerifyingKey<Sha256>,
 	public_jwk: Value,
 	kid: String,
 }
 
-/// Errors that can occur while constructing a `Signer`.
+/// Errors returned by `Signer` construction, signing, and
+/// verification. Hand-rolled rather than via `thiserror` to
+/// keep the kit's dep tree small.
 ///
-/// These are vanishingly rare on a working machine—`rsa` keypair
-/// generation only fails if the system RNG is broken, and DER
-/// encoding only fails on internal `rsa` bugs—but we propagate
-/// rather than panic so that `MockIssuer::start()` returns a
-/// recoverable error to the caller. Hand-rolled `Error` impl
-/// avoids pulling `thiserror` for two variants.
-///
-/// Made `pub` (rather than `pub(crate)`) because `StartError::Signer`
-/// exposes this variant in the crate's public API; the tighter
-/// visibility would force callers to match on a type they cannot
-/// name.
+/// Made `pub` because `StartError::Signer` exposes this type
+/// in the kit's public API; the tighter visibility would force
+/// callers to match on a type they cannot name.
 #[derive(Debug)]
 pub enum SignerError {
-	/// RSA keypair generation failed (typically a broken system RNG).
+	/// RSA keypair generation failed (typically a broken
+	/// system RNG).
 	KeyGeneration(rsa::Error),
-	/// PKCS#1 DER encoding of the freshly generated private key failed.
-	Encoding(rsa::pkcs1::Error),
-	/// Building the verification key from the freshly generated
-	/// public key components failed. This should be unreachable
-	/// in practice: the components come from a keypair we just
-	/// generated and base64-encoded ourselves.
-	Decoding(jsonwebtoken::errors::Error),
+	/// JSON serialisation of the JWT header or payload
+	/// failed. Unreachable for the kit's own call sites
+	/// (which always pass `serde_json::Value` objects), but
+	/// surfaced rather than panicked in case a future caller
+	/// passes something unusual.
+	Serialize(serde_json::Error),
+	/// The token does not parse as three base64url segments
+	/// separated by dots, or the signature segment does not
+	/// decode.
+	Malformed,
+	/// The JWT signature did not verify against this signer's
+	/// public key.
+	BadSignature,
+	/// A required claim was missing from the JWT payload.
+	/// `&'static str` is the claim name (`"iss"`, `"exp"`).
+	MissingClaim(&'static str),
+	/// The `iss` claim did not match the expected issuer URL
+	/// passed to `verify`.
+	IssuerMismatch,
+	/// The token's `exp` is in the past relative to the
+	/// system clock at verify time.
+	Expired,
+	/// `SystemTime::now()` is before the UNIX epoch—an
+	/// implausible system clock state we still report rather
+	/// than panic.
+	ClockBeforeEpoch,
 }
 
 impl std::fmt::Display for SignerError {
@@ -88,12 +105,15 @@ impl std::fmt::Display for SignerError {
 			Self::KeyGeneration(err) => {
 				write!(formatter, "rsa keypair generation failed: {err}")
 			}
-			Self::Encoding(err) => {
-				write!(formatter, "rsa private key encoding failed: {err}")
+			Self::Serialize(err) => write!(formatter, "json serialise/deserialise failed: {err}"),
+			Self::Malformed => write!(formatter, "jwt is not three base64url segments"),
+			Self::BadSignature => write!(formatter, "jwt signature did not verify"),
+			Self::MissingClaim(name) => write!(formatter, "jwt missing required claim {name}"),
+			Self::IssuerMismatch => {
+				write!(formatter, "jwt iss claim does not match expected issuer")
 			}
-			Self::Decoding(err) => {
-				write!(formatter, "rsa verification key build failed: {err}")
-			}
+			Self::Expired => write!(formatter, "jwt exp claim is in the past"),
+			Self::ClockBeforeEpoch => write!(formatter, "system clock is before the UNIX epoch"),
 		}
 	}
 }
@@ -102,18 +122,15 @@ impl std::error::Error for SignerError {
 	fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
 		match self {
 			Self::KeyGeneration(err) => Some(err),
-			Self::Encoding(err) => Some(err),
-			Self::Decoding(err) => Some(err),
+			Self::Serialize(err) => Some(err),
+			_ => None,
 		}
 	}
 }
 
 impl Signer {
 	/// Generates a fresh 2048-bit RSA keypair and stages the
-	/// signing key (PKCS#1 DER for `jsonwebtoken`), the matching
-	/// verification key (built from the public modulus and
-	/// exponent), and the public JWK (JSON for the JWKS
-	/// endpoint).
+	/// signing primitives plus a pre-built public JWK.
 	///
 	/// Synchronous and CPU-bound. Keypair generation typically
 	/// takes 50-200 ms on modern hardware—long enough to
@@ -126,50 +143,42 @@ impl Signer {
 	///
 	/// # Errors
 	///
-	/// `SignerError::KeyGeneration` if the system RNG fails
-	/// (vanishingly rare). `SignerError::Encoding` if the
-	/// freshly generated key fails to serialise as PKCS#1 DER
-	/// (an internal `rsa` bug). `SignerError::Decoding` if
-	/// `jsonwebtoken` rejects the verification-key components
-	/// we just generated and base64-encoded ourselves
-	/// (unreachable in practice).
+	/// `SignerError::KeyGeneration` if the system RNG fails.
 	pub fn new(kid: String) -> Result<Self, SignerError> {
 		// `rand::thread_rng()` from rand 0.8 satisfies `rsa`
-		// 0.9's `CryptoRngCore` bound via the shared `rand_core`
-		// 0.6.
+		// 0.9's `CryptoRngCore` bound via the shared
+		// `rand_core` 0.6.
 		let mut rng = rand::thread_rng();
 		let private_key =
 			RsaPrivateKey::new(&mut rng, KEY_BITS).map_err(SignerError::KeyGeneration)?;
 		let public_key = RsaPublicKey::from(&private_key);
 
-		// Encode the private key as PKCS#1 DER for
-		// `jsonwebtoken`. `from_rsa_der` expects the legacy
-		// PKCS#1 wire format (RSAPrivateKey SEQUENCE), not
-		// PKCS#8.
-		let der = private_key.to_pkcs1_der().map_err(SignerError::Encoding)?;
-		let encoding_key = EncodingKey::from_rsa_der(der.as_bytes());
-
-		// Compute the public components once, then reuse them
-		// for both the verification key and the JWK so the two
-		// can never drift apart (e.g. by encoding the modulus
-		// differently in one place than the other).
+		// JWK is built from the public modulus and exponent.
+		// We do this before constructing the signing keys so
+		// the JWK does not need a clone of either.
 		let modulus = Base64UrlUnpadded::encode_string(&public_key.n().to_bytes_be());
 		let exponent = Base64UrlUnpadded::encode_string(&public_key.e().to_bytes_be());
-		let decoding_key =
-			DecodingKey::from_rsa_components(&modulus, &exponent).map_err(SignerError::Decoding)?;
 		let public_jwk = build_jwk(&kid, &modulus, &exponent);
 
+		// `SigningKey<Sha256>` consumes the private key;
+		// `VerifyingKey<Sha256>` consumes the public key. The
+		// signing key's `verifying_key()` method would also
+		// work, but constructing both directly keeps the type
+		// path obvious.
+		let signing_key = SigningKey::<Sha256>::new(private_key);
+		let verifying_key = VerifyingKey::<Sha256>::new(public_key);
+
 		Ok(Self {
-			encoding_key,
-			decoding_key,
+			signing_key,
+			verifying_key,
 			public_jwk,
 			kid,
 		})
 	}
 
 	/// Returns a JWKS containing the single signing key. Cloned
-	/// per call because tests run concurrently and we don't want
-	/// them sharing a serde tree by reference.
+	/// per call because tests run concurrently and we don't
+	/// want them sharing a serde tree by reference.
 	#[must_use]
 	pub fn jwks(&self) -> Value {
 		json!({ "keys": [self.public_jwk.clone()] })
@@ -178,44 +187,126 @@ impl Signer {
 	/// Signs the given claims tree as an RS256 JWT with the
 	/// configured `kid`. The `claims` value must be a JSON
 	/// object—token payloads are always objects per RFC 7519.
-	/// The caller honours that invariant; `jsonwebtoken` will
-	/// produce a runtime error otherwise.
+	/// The caller honours that invariant; this implementation
+	/// will accept any `Value` and serialise it verbatim.
 	///
 	/// # Errors
 	///
-	/// Returns the underlying `jsonwebtoken::errors::Error` if
-	/// signing fails. Surfacing the upstream error type keeps
-	/// the kit thin; callers can match on `ErrorKind` or wrap
-	/// it.
-	pub fn sign(&self, claims: &Value) -> Result<String, jsonwebtoken::errors::Error> {
-		let mut header = Header::new(Algorithm::RS256);
-		header.kid = Some(self.kid.clone());
-		encode(&header, claims, &self.encoding_key)
+	/// `SignerError::Serialize` if the header or payload
+	/// fails to serialise (unreachable for `serde_json::Value`
+	/// objects).
+	pub fn sign(&self, claims: &Value) -> Result<String, SignerError> {
+		// JWT header. `typ` is conventional but optional;
+		// emitting it makes the token self-describing for
+		// debuggers that decode the header.
+		let header = json!({
+			"typ": "JWT",
+			"alg": "RS256",
+			"kid": self.kid,
+		});
+		let header_json = serde_json::to_vec(&header).map_err(SignerError::Serialize)?;
+		let payload_json = serde_json::to_vec(claims).map_err(SignerError::Serialize)?;
+
+		let header_b64 = Base64UrlUnpadded::encode_string(&header_json);
+		let payload_b64 = Base64UrlUnpadded::encode_string(&payload_json);
+		// JWS Compact Serialization signing input is
+		// `<header>.<payload>` per RFC 7515 §3.
+		let signing_input = format!("{header_b64}.{payload_b64}");
+
+		// `sign_with_rng` takes randomness for the PKCS#1 v1.5
+		// blinding step. The signature is fixed-length (modulus
+		// size in bytes), so `to_bytes()` is the canonical
+		// serialisation.
+		let mut rng = rand::thread_rng();
+		let signature: Signature = self
+			.signing_key
+			.sign_with_rng(&mut rng, signing_input.as_bytes());
+		let signature_b64 = Base64UrlUnpadded::encode_string(&signature.to_bytes());
+
+		Ok(format!("{signing_input}.{signature_b64}"))
 	}
 
 	/// Verifies an inbound JWT against this issuer's signing
 	/// key. The token must be RS256, must carry an `iss` claim
 	/// equal to `expected_issuer`, and must not be expired.
+	///
 	/// Audience is deliberately not validated—`/userinfo` is
-	/// shared across audiences in the standard OIDC flow, and a
-	/// strict `aud` check here would reject access tokens that
-	/// were minted for a different relying party than the test
-	/// happens to have configured.
+	/// shared across audiences in the standard OIDC flow, and
+	/// a strict `aud` check here would reject access tokens
+	/// that were minted for a different relying party than the
+	/// test happens to have configured.
 	///
 	/// # Errors
 	///
-	/// Returns the underlying `jsonwebtoken::errors::Error` if
-	/// verification fails (signature mismatch, wrong issuer,
-	/// expired token, malformed JWT).
-	pub fn verify(
-		&self,
-		token: &str,
-		expected_issuer: &str,
-	) -> Result<Value, jsonwebtoken::errors::Error> {
-		let mut validation = Validation::new(Algorithm::RS256);
-		validation.set_issuer(&[expected_issuer]);
-		validation.validate_aud = false;
-		decode::<Value>(token, &self.decoding_key, &validation).map(|data| data.claims)
+	/// `SignerError::Malformed` for tokens that don't parse,
+	/// `SignerError::BadSignature` for tokens whose signature
+	/// doesn't verify, `SignerError::MissingClaim` /
+	/// `IssuerMismatch` / `Expired` for the corresponding
+	/// validation failures, `SignerError::Serialize` for a
+	/// payload that is not valid JSON,
+	/// `SignerError::ClockBeforeEpoch` for a corrupt system
+	/// clock.
+	pub fn verify(&self, token: &str, expected_issuer: &str) -> Result<Value, SignerError> {
+		let mut parts = token.splitn(3, '.');
+		let header_b64 = parts.next().ok_or(SignerError::Malformed)?;
+		let payload_b64 = parts.next().ok_or(SignerError::Malformed)?;
+		let signature_b64 = parts.next().ok_or(SignerError::Malformed)?;
+
+		let signature_bytes =
+			Base64UrlUnpadded::decode_vec(signature_b64).map_err(|_| SignerError::Malformed)?;
+		let signature =
+			Signature::try_from(signature_bytes.as_slice()).map_err(|_| SignerError::Malformed)?;
+		let signing_input = format!("{header_b64}.{payload_b64}");
+
+		self.verifying_key
+			.verify(signing_input.as_bytes(), &signature)
+			.map_err(|_| SignerError::BadSignature)?;
+
+		let payload_bytes =
+			Base64UrlUnpadded::decode_vec(payload_b64).map_err(|_| SignerError::Malformed)?;
+		let claims: Value =
+			serde_json::from_slice(&payload_bytes).map_err(SignerError::Serialize)?;
+
+		validate_issuer(&claims, expected_issuer)?;
+		validate_expiry(&claims)?;
+
+		Ok(claims)
+	}
+}
+
+/// Validates the `iss` claim against the expected issuer URL.
+/// Lifted out of `verify` so the validation steps read
+/// top-to-bottom rather than nested behind a chain of
+/// `ok_or`/`?`.
+fn validate_issuer(claims: &Value, expected_issuer: &str) -> Result<(), SignerError> {
+	let iss = claims
+		.get("iss")
+		.and_then(Value::as_str)
+		.ok_or(SignerError::MissingClaim("iss"))?;
+	if iss == expected_issuer {
+		Ok(())
+	} else {
+		Err(SignerError::IssuerMismatch)
+	}
+}
+
+/// Validates that the `exp` claim is in the future relative
+/// to the system clock. RFC 7519 §4.1.4 specifies `exp` as a
+/// `NumericDate` (seconds since epoch), so we read it as a
+/// `u64`.
+fn validate_expiry(claims: &Value) -> Result<(), SignerError> {
+	let exp = claims
+		.get("exp")
+		.and_then(Value::as_u64)
+		.ok_or(SignerError::MissingClaim("exp"))?;
+	let now = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map_err(|_| SignerError::ClockBeforeEpoch)?
+		.as_secs();
+	if now < exp {
+		Ok(())
+	} else {
+		Err(SignerError::Expired)
 	}
 }
 
@@ -224,7 +315,7 @@ impl Signer {
 /// base64url-unpadded big-endian byte strings, the format every
 /// JWKS consumer expects. The components are computed once in
 /// `Signer::new` and threaded through here so the JWK and the
-/// `DecodingKey` see the exact same bytes.
+/// `VerifyingKey` see the same key material.
 fn build_jwk(kid: &str, modulus: &str, exponent: &str) -> Value {
 	json!({
 		"kty": "RSA",

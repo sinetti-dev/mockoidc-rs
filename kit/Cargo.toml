@@ -83,27 +83,33 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # JWK builder needs owned strings to embed into a `serde_json::Value`.
 base64ct = { version = "1", features = ["alloc"] }
 
-# JWT issuance and verification. Provides the signing primitive for
-# `Signer::sign` (RS256 over a `serde_json::Value` payload) and the
-# verification primitive for `Signer::verify` and the JWKS-consuming
-# integration tests. The kit's public API does not leak `jsonwebtoken`
-# types, so any future swap to a different JWS implementation stays
-# local to the `signer` module.
-jsonwebtoken = "9"
-
-# Cryptographically secure RNG used by the `rsa` crate during keypair
-# generation. Pinned to the 0.8 series because that is what `rsa` 0.9
-# expects: both transitively depend on `rand_core` 0.6, and bumping
-# `rand` past 0.8 without bumping `rsa` produces a trait mismatch on
-# `RsaPrivateKey::new`'s `CryptoRngCore` bound.
+# Cryptographically secure RNG used by the `rsa` crate during
+# keypair generation and during signing (RSA PKCS#1 v1.5 with
+# blinding). Pinned to the 0.8 series because that is what
+# `rsa` 0.9 expects: both transitively depend on `rand_core`
+# 0.6, and bumping `rand` past 0.8 without bumping `rsa`
+# produces a trait mismatch on `RsaPrivateKey::new`'s
+# `CryptoRngCore` bound.
 rand = "0.8"
 
-# RSA primitives. Generates a fresh 2048-bit keypair when the issuer
-# starts and exposes the public modulus and exponent for the JWK
-# document. We use the default feature set; minimal-feature builds
-# (`default-features = false`) are a hardening discipline for
-# production daemons and not a concern for a test mock.
-rsa = "0.9"
+# RSA primitives. Provides keypair generation, the
+# `pkcs1v15::SigningKey<Sha256>` / `VerifyingKey<Sha256>` types
+# we use to sign and verify JWTs, and the `traits::PublicKeyParts`
+# accessors for emitting the JWK. The `sha2` feature pulls
+# `sha2` with the digest-trait bindings RSA's PKCS#1 v1.5
+# signing wants; without that feature the `SigningKey<Sha256>`
+# type would not resolve.
+#
+# Hand-rolling JWS via `rsa` + `sha2` + `base64ct` instead of
+# `jsonwebtoken` is what makes the kit's `--no-default-features`
+# surface compile to `wasm32-wasip1`: jsonwebtoken pulls `ring`,
+# which fails to build for that target.
+rsa = { version = "0.9", features = ["sha2"] }
+
+# SHA-256 digest used inside RSA PKCS#1 v1.5 signing/verification.
+# Pulled directly (rather than only via `rsa`'s re-export) so the
+# call sites can use the bare type name.
+sha2 = "0.10"
 
 # Serde core. The `derive` feature is required for any future
 # `#[derive(Serialize)]` or `#[derive(Deserialize)]` types we add
@@ -131,6 +137,17 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"], optional = true }
 
 [dev-dependencies]
+# `jsonwebtoken` lives only in dev-dependencies so the lib's
+# `--no-default-features` build (used by the `mockoidc-spin`
+# crate against `wasm32-wasip1`) does not pull `ring`, which
+# fails to build for that target. Tests still need it: they
+# verify tokens minted by the kit against the published JWKS
+# using the same primitives a production verifier would, which
+# is exactly the round-trip we want to assert. The lib's own
+# signing and verification go through `rsa` + `sha2`
+# directly—see `kit/src/signer.rs`.
+jsonwebtoken = "9"
+
 # HTTP client used by integration tests to fetch discovery, JWKS,
 # and userinfo from a running issuer. `rustls-tls` is enabled
 # unconditionally in dev so the TLS integration test (which only

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
 	"kit",
 	"console",
+	"spin",
 ]
 
 [workspace.package]
