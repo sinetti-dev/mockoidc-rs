@@ -23,6 +23,10 @@ listen = "0.0.0.0:9090"
 # typically reach the mock under their service name.
 issuer_url = "https://mockoidc.local:9090"
 
+# JWS signing algorithm: "RS256" or "ES256". Required—there is no
+# default. Switch to "ES256" for an ECDSA P-256 verifier.
+signing_algorithm = "RS256"
+
 audience = "mockoidc"
 
 [tls]

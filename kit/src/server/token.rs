@@ -132,7 +132,12 @@ pub(super) async fn token(
 		return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
 	}
 
-	let Ok(original) = state.signer.verify(&subject_token, &state.issuer_url) else {
+	let verified = state
+		.keys
+		.read()
+		.expect("key ring lock is not poisoned")
+		.verify(&subject_token, &state.issuer_url);
+	let Ok(original) = verified else {
 		return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
 	};
 
@@ -155,7 +160,12 @@ pub(super) async fn token(
 		lifetime: DEFAULT_LIFETIME,
 		claims: custom_claims,
 	};
-	let access_token = mint_id_token(&state.signer, &state.issuer_url, spec);
+	let current = state
+		.keys
+		.read()
+		.expect("key ring lock is not poisoned")
+		.current();
+	let access_token = mint_id_token(&current, &state.issuer_url, spec);
 
 	Json(TokenResponse {
 		access_token,

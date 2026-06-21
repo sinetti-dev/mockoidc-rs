@@ -15,7 +15,7 @@
 
 #![cfg(feature = "tls")]
 
-use mockoidc_kit::{MockIssuer, StartOptions, TlsConfig};
+use mockoidc_kit::{MockIssuer, SigningAlgorithm, StartOptions, TlsConfig};
 use rcgen::generate_simple_self_signed;
 use serde_json::Value;
 
@@ -34,10 +34,11 @@ async fn issuer_serves_https_with_self_signed_cert() {
 	let cert_pem = cert.cert.pem().into_bytes();
 	let key_pem = cert.key_pair.serialize_pem().into_bytes();
 
-	let issuer =
-		MockIssuer::start_with(StartOptions::default().with_tls(TlsConfig { cert_pem, key_pem }))
-			.await
-			.expect("start tls issuer");
+	let issuer = MockIssuer::start_with(
+		StartOptions::new(SigningAlgorithm::Rs256).with_tls(TlsConfig { cert_pem, key_pem }),
+	)
+	.await
+	.expect("start tls issuer");
 
 	// Default issuer URL when TLS is configured switches to
 	// `https://`. This is the load-bearing assertion: a

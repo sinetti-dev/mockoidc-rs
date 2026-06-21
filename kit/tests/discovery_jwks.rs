@@ -19,7 +19,7 @@
 #![cfg(feature = "native")]
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -46,7 +46,9 @@ async fn discovery_advertises_required_endpoints() {
 	// once the HTTP server is bound and ready to accept
 	// requests, so the very next fetch is guaranteed not to race
 	// the listener.
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	// Fetch the discovery document at the spec-mandated path. A
 	// discovery consumer constructs this URL by appending
@@ -94,12 +96,14 @@ async fn discovery_advertises_required_endpoints() {
 		Value::String(format!("{}/token", issuer.issuer())),
 	);
 
-	// The mock signs only with RS256. Advertising any other
-	// algorithm here would make a verifier try to check
-	// signatures with a key type the JWKS does not contain.
+	// The mock can sign with either ES256 or RS256, selected at
+	// start time, so discovery advertises both as the capability
+	// surface. A consumer learns the concrete algorithm of the
+	// running key from the token header and the JWKS; neither
+	// entry is marked the default.
 	assert_eq!(
 		document["id_token_signing_alg_values_supported"],
-		json!(["RS256"]),
+		json!(["ES256", "RS256"]),
 	);
 
 	// `id_token` is the only response_type the mock supports.
@@ -134,6 +138,77 @@ async fn discovery_advertises_required_endpoints() {
 		document["token_endpoint_auth_methods_supported"],
 		json!(["none"]),
 	);
+
+	// `code_challenge_methods_supported` advertises `S256`, the
+	// OAuth 2.1 PKCE method. OAuth 2.1 conforming clients refuse
+	// to negotiate a flow against an issuer that omits a PKCE
+	// method, so the field must be present even though the mock
+	// does not run the authorisation-code dance.
+	assert_eq!(
+		document["code_challenge_methods_supported"],
+		json!(["S256"]),
+	);
+
+	// `scopes_supported` and `claims_supported` are OIDC
+	// Discovery 1.0 §3 RECOMMENDED. Consumers filter requested
+	// scopes and rely on advertised claims (notably `groups` for
+	// the RBAC path); the mock advertises the small set a
+	// consuming gateway actually uses.
+	assert_eq!(
+		document["scopes_supported"],
+		json!(["openid", "profile", "email", "groups"]),
+	);
+	assert_eq!(
+		document["claims_supported"],
+		json!(["iss", "sub", "aud", "exp", "iat", "groups", "email"]),
+	);
+}
+
+/// The RFC 8414 fallback path
+/// (`/.well-known/oauth-authorization-server`) serves the same
+/// authorisation-server metadata as the OIDC well-known path. A
+/// discovery client that prefers OIDC but falls back to RFC 8414
+/// (or only knows the OAuth 2.0 path) must find an identical
+/// document there.
+#[tokio::test]
+async fn rfc8414_path_serves_same_metadata_as_oidc_path() {
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
+
+	let oidc: Value = reqwest::get(format!(
+		"{}/.well-known/openid-configuration",
+		issuer.issuer()
+	))
+	.await
+	.expect("fetch oidc discovery")
+	.json()
+	.await
+	.expect("parse oidc discovery json");
+
+	let rfc8414: Value = reqwest::get(format!(
+		"{}/.well-known/oauth-authorization-server",
+		issuer.issuer()
+	))
+	.await
+	.expect("fetch rfc8414 discovery")
+	.json()
+	.await
+	.expect("parse rfc8414 discovery json");
+
+	// Byte-for-byte the same document: the kit serves both paths
+	// from the one builder, so they cannot drift.
+	assert_eq!(rfc8414, oidc);
+	// Spot-check the load-bearing fields a fallback client reads.
+	assert_eq!(rfc8414["issuer"], Value::String(issuer.issuer()));
+	assert_eq!(
+		rfc8414["jwks_uri"],
+		Value::String(format!("{}/jwks", issuer.issuer())),
+	);
+	assert_eq!(
+		rfc8414["token_endpoint"],
+		Value::String(format!("{}/token", issuer.issuer())),
+	);
 }
 
 /// Verifies the JWKS is reachable, contains exactly one signing
@@ -151,7 +226,9 @@ async fn discovery_advertises_required_endpoints() {
 ///   fail and produce a confusing error.
 #[tokio::test]
 async fn jwks_serves_one_rs256_signing_key() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	let url = format!("{}/jwks", issuer.issuer());
 	let jwks: Value = reqwest::get(&url)
@@ -203,7 +280,9 @@ async fn jwks_serves_one_rs256_signing_key() {
 /// whichever invariant the assertion below describes.
 #[tokio::test]
 async fn minted_id_token_verifies_against_jwks() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	// The subject-builder pattern mirrors how integration tests
 	// will construct subjects: name a `sub`, layer claims,
@@ -275,7 +354,9 @@ async fn minted_id_token_verifies_against_jwks() {
 /// mock and does not run this flow".
 #[tokio::test]
 async fn placeholder_authorization_endpoint_returns_501() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	let response = reqwest::get(format!("{}/authorize", issuer.issuer()))
 		.await

@@ -4,7 +4,8 @@
 #
 #   cargo build -p mockoidc-spin --target wasm32-wasip1 --release
 #   spin up --from spin/spin.toml \
-#     --variable issuer_url=http://127.0.0.1:3000
+#     --variable issuer_url=http://127.0.0.1:3000 \
+#     --variable signing_algorithm=RS256
 #
 # Then hit endpoints just like the native console:
 #
@@ -34,6 +35,11 @@ description = "Mock OpenID Connect issuer for integration tests, served as a Spi
 issuer_url = { required = true }
 audience = { default = "mockoidc" }
 admin_secret = { default = "" }
+# JWS signing algorithm for a freshly generated keypair: `RS256`
+# or `ES256`. Required because there is no default algorithm. A
+# keypair already persisted in KV is restored under its own stored
+# tag, so this only governs first-run generation.
+signing_algorithm = { required = true }
 
 # Single HTTP trigger that catches every path; the component's
 # `handle` function dispatches on method+path internally.
@@ -57,6 +63,7 @@ key_value_stores = ["default"]
 issuer_url = "{{ issuer_url }}"
 audience = "{{ audience }}"
 admin_secret = "{{ admin_secret }}"
+signing_algorithm = "{{ signing_algorithm }}"
 
 # The component's source file is built by cargo from the
 # workspace root; declaring the build command here lets

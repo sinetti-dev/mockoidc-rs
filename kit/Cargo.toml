@@ -33,6 +33,18 @@ required-features = ["native"]
 default = ["native"]
 native = ["dep:axum", "dep:tokio"]
 
+# `control` adds native-only, in-process test-control affordances
+# to `MockIssuer`: endpoint outage injection, discovery-document
+# tampering, and per-endpoint request counters plus a
+# next-request await. These are levers a test pulls on a running
+# issuer to drive failure and timing scenarios; they are inert
+# until armed and never touch the OIDC contract. Additive on
+# `native` (they need the axum server to exist) and pulls
+# `tokio/sync` for the `Notify` behind `next_request`. The wasm /
+# Spin build never enables this, so the pure-logic surface is
+# unaffected.
+control = ["native", "tokio/sync"]
+
 # `tls` adds rustls-backed HTTPS to the native backend via
 # `StartOptions::with_tls`. Implies `native`—HTTPS only makes
 # sense alongside the axum HTTP server. Verifiers that refuse
@@ -106,10 +118,25 @@ rand = "0.8"
 # which fails to build for that target.
 rsa = { version = "0.9", features = ["sha2"] }
 
-# SHA-256 digest used inside RSA PKCS#1 v1.5 signing/verification.
-# Pulled directly (rather than only via `rsa`'s re-export) so the
-# call sites can use the bare type name.
+# SHA-256 digest used inside RSA PKCS#1 v1.5 signing/verification
+# and (transitively) inside ES256's ECDSA-over-SHA-256. Pulled
+# directly (rather than only via `rsa`'s re-export) so the call
+# sites can use the bare type name.
 sha2 = "0.10"
+
+# P-256 (secp256r1) primitives for the ES256 signing algorithm:
+# `ecdsa::SigningKey`/`VerifyingKey` for signing and verification,
+# the SEC1 DER round-trip used to persist the keypair across Spin
+# cold starts, and the encoded-point accessors that emit the JWK
+# `x`/`y` coordinates per RFC 7518 §6.2.1.2. RustCrypto's `p256`
+# is pure Rust with no C or assembly backend, so—like `rsa`—it
+# compiles to `wasm32-wasip1`; ES256 is therefore selectable on
+# the Spin backend too, not just native. It shares the `sha2` and
+# `signature`/`rand_core` 0.6 stack the `rsa` path already pulls,
+# so it adds a curve implementation rather than a second crypto
+# ecosystem. As with `rsa`, signing never routes through
+# `jsonwebtoken`/`ring`, which keeps the wasm build intact.
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 
 # Serde core. The `derive` feature is required for any future
 # `#[derive(Serialize)]` or `#[derive(Deserialize)]` types we add

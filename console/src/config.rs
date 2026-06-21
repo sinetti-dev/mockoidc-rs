@@ -37,6 +37,14 @@ pub(crate) struct Config {
 	/// operator could not reach it).
 	pub listen: SocketAddr,
 
+	/// JWS signing algorithm, as its canonical name (`"RS256"`
+	/// or `"ES256"`). Required; there is no default signing
+	/// algorithm, because it is a security-relevant choice the
+	/// operator should make on purpose. Parsed and validated in
+	/// `build_start_options`, which reports the valid values if
+	/// the name is unrecognised.
+	pub signing_algorithm: String,
+
 	/// Externally advertised issuer URL. When omitted the
 	/// kit derives one from the bind address; see
 	/// `StartOptions::issuer_url`.

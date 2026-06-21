@@ -29,6 +29,7 @@
 //!   the system clock.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -45,18 +46,24 @@ pub const DEFAULT_AUDIENCE: &str = "mockoidc";
 /// default, long enough that no normal test should hit the `exp`
 /// cliff during a single run. Tests can override per-call with
 /// `SubjectBuilder::expires_in`.
-pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(3600);
+pub const DEFAULT_LIFETIME: Duration = Duration::from_hours(1);
 
 /// Builder for an ID token. Returned from
-/// `MockIssuer::subject`. Borrows the issuer's signer and
-/// issuer URL directly rather than the whole `MockIssuer`, so
-/// the `subject` module has no dependency on the `server`
-/// module. This breaks what would otherwise be a circular
-/// import (the `server` module's `/mint` handler also needs
-/// the `mint_id_token` free function from this module).
-pub struct SubjectBuilder<'kit> {
-	signer: &'kit Signer,
-	issuer_url: &'kit str,
+/// `MockIssuer::subject`. Owns a shared handle to the signing key
+/// (an `Arc<Signer>`) and the issuer URL rather than the whole
+/// `MockIssuer`, so the `subject` module has no dependency on the
+/// `server` module. This breaks what would otherwise be a
+/// circular import (the `server` module's `/mint` handler also
+/// needs the `mint_id_token` free function from this module).
+///
+/// The `Arc<Signer>` is a snapshot of whichever key was current
+/// when `MockIssuer::subject` was called. That matters once key
+/// rotation exists: a builder minted after a `rotate()` uses the
+/// new key, because `subject()` re-reads the current key each
+/// time it is called.
+pub struct SubjectBuilder {
+	signer: Arc<Signer>,
+	issuer_url: String,
 	sub: String,
 	audience: String,
 	issued_at: Option<SystemTime>,
@@ -64,16 +71,15 @@ pub struct SubjectBuilder<'kit> {
 	claims: BTreeMap<String, Value>,
 }
 
-impl<'kit> SubjectBuilder<'kit> {
+impl SubjectBuilder {
 	/// Constructs a builder bound to the given signer and
 	/// issuer URL. Native callers usually go through
-	/// `MockIssuer::subject`; out-of-crate callers (notably
-	/// the `mockoidc-spin` component) construct one directly.
+	/// `MockIssuer::subject`, which snapshots the current key.
 	#[must_use]
-	pub fn new(signer: &'kit Signer, issuer_url: &'kit str, sub: String) -> Self {
+	pub fn new(signer: Arc<Signer>, issuer_url: impl Into<String>, sub: String) -> Self {
 		Self {
 			signer,
-			issuer_url,
+			issuer_url: issuer_url.into(),
 			sub,
 			audience: DEFAULT_AUDIENCE.to_string(),
 			issued_at: None,
@@ -157,7 +163,7 @@ impl<'kit> SubjectBuilder<'kit> {
 			lifetime: self.lifetime,
 			claims: self.claims,
 		};
-		mint_id_token(self.signer, self.issuer_url, spec)
+		mint_id_token(&self.signer, &self.issuer_url, spec)
 	}
 }
 

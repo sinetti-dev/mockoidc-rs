@@ -17,7 +17,7 @@
 use std::error::Error;
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use serde_json::{Value, json};
 
 #[tokio::main]
@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 	// 1. Boot the issuer. By default it binds to a loopback
 	// ephemeral port; `issuer.issuer()` is the URL clients
 	// should treat as the OIDC issuer base.
-	let issuer = MockIssuer::start().await?;
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256).await?;
 	println!("issuer is up at {}", issuer.issuer());
 
 	// 2. Mint a token for a synthetic subject. Claims are an

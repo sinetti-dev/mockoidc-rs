@@ -13,12 +13,13 @@ The project ships as a Cargo workspace with three crates:
 ## Embedded usage (Rust integration tests)
 
 ```rust
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use serde_json::json;
 
 #[tokio::test]
 async fn my_service_accepts_oidc_tokens() {
-    let issuer = MockIssuer::start().await.unwrap();
+    // The signing algorithm is chosen explicitly; there is no default.
+    let issuer = MockIssuer::start(SigningAlgorithm::Rs256).await.unwrap();
 
     let token = issuer
         .subject("alice")
@@ -48,13 +49,60 @@ let expired = issuer
 
 `expires_in` and `issued_at` cover both the short-lifetime testing case and the already-expired rejection-path case.
 
+### Signing algorithm
+
+The issuer signs with exactly one algorithm, chosen explicitly at start—there is no default. Pass `SigningAlgorithm::Rs256` (RSA PKCS#1 v1.5, broadly compatible) or `SigningAlgorithm::Es256` (ECDSA on P-256) to `MockIssuer::start` / `StartOptions::new`. Discovery advertises both as the capability surface; the JWKS and token header carry the concrete algorithm of the running key. ES256 is built on pure-Rust `p256`, so it is available on the Spin/wasm backend too.
+
+### Key rotation
+
+A running issuer can rotate its signing key, which is how you exercise a verifier's JWKS-cache behaviour across an overlap window:
+
+```rust
+let new_kid = issuer.rotate().unwrap();        // new current key; old key keeps verifying
+// ...assert tokens from the old key still validate, the new key's kid is published...
+issuer.expire(&old_kid);                        // end the old key's grace window
+```
+
+A fresh issuer holds one key and publishes exactly that, unchanged, until `rotate()` is called. The retired key stays in the JWKS and keeps verifying tokens it signed until `expire(kid)` removes it—expiry is explicit, never time-based, so tests stay deterministic with no sleeping. `rotate_to(algorithm)` rolls into a different signature family (e.g. RS256 → ES256, both shapes coexist during the overlap); `rotate_with_kid(kid)` sets an exact identifier. Derived `kid`s follow `<seed>-<generation>`. Rotation is native-only; the Spin backend rotates by clearing its persisted key (see below).
+
+### Test-control affordances (`control` feature)
+
+The optional `control` feature adds in-process levers for driving failure and timing scenarios against a verifier-under-test. It is native-only and additive on `native`; the default build and the wasm/Spin build never carry it, and the affordances are inert until a test arms them.
+
+```rust
+use mockoidc_kit::{Endpoint, FaultResponse};
+
+// Outage injection: force an endpoint to a configured response.
+issuer.fail(Endpoint::Jwks, FaultResponse::new(503));
+issuer.recover(Endpoint::Jwks);
+let _guard = issuer.fail_scoped(Endpoint::Token, FaultResponse::new(503)); // clears on drop
+
+// Discovery tampering: serve a non-canonical document (so a
+// pinned hash no longer matches), on both well-known paths.
+issuer.tamper_discovery(|doc| { doc["issuer"] = "https://attacker.example".into(); });
+issuer.restore_discovery();
+
+// Synchronisation: count hits, or await the next one instead of sleeping.
+let n = issuer.request_count(Endpoint::Jwks);
+issuer.next_request(Endpoint::Jwks).await;
+
+// Introspection overrides: pin an exact /introspect answer.
+issuer.set_introspection(&token, serde_json::json!({ "active": false }));
+issuer.set_introspection_default(serde_json::json!({ "active": true, "scope": "read" }));
+issuer.clear_introspection();
+```
+
+`/introspect` itself works without the feature—its honest default verifies the presented token against the issuer's active keys and reports `active` plus the token's claims. The overrides above (and `fail(Endpoint::Introspect, …)` for a fail-closed outage) are the `control`-gated test levers on top of it.
+
+Faulting `Endpoint::OidcDiscovery` to 404 while the RFC 8414 path keeps serving is how you exercise a client's discovery fallback order. Enable with `--features mockoidc-kit/control` (or `control` on the kit directly).
+
 ### Custom issuer URL
 
 ```rust
-use mockoidc_kit::{MockIssuer, StartOptions};
+use mockoidc_kit::{MockIssuer, SigningAlgorithm, StartOptions};
 
 let issuer = MockIssuer::start_with(
-    StartOptions::default().with_issuer_url("http://mockoidc:9090"),
+    StartOptions::new(SigningAlgorithm::Rs256).with_issuer_url("http://mockoidc:9090"),
 )
 .await
 .unwrap();
@@ -80,6 +128,7 @@ Minimal config (see [`examples/sidecar.toml`](console/examples/sidecar.toml)):
 
 ```toml
 listen = "127.0.0.1:9090"
+signing_algorithm = "RS256"
 
 [[subjects]]
 sub = "alice"
@@ -113,12 +162,17 @@ curl -X POST http://127.0.0.1:9090/mint \
     -H 'Content-Type: application/json' \
     -d '{
         "sub": "bob",
-        "audience": "my-relying-party",
+        "aud": "my-relying-party",
         "expires_in_secs": 600,
-        "claims": {"email": "bob@example.com"}
+        "email": "bob@example.com",
+        "groups": ["engineering"]
     }'
-# {"token":"eyJhbGciOiJSUzI1NiIs..."}
+# {"access_token":"eyJhbGciOiJSUzI1NiIs...","token":"eyJhbGciOiJSUzI1NiIs...","token_type":"Bearer","expires_in":600}
 ```
+
+The request body is shaped like the JWT payload you want back: `aud` is the audience, and any field outside the known set (`sub`, `aud`, `expires_in_secs`, `claims`) becomes a custom claim on the token. An explicit `claims` object is still accepted for callers that prefer to nest; on a key collision a top-level field wins. The response follows the OAuth 2.0 token shape (`access_token`, `token_type`, `expires_in`).
+
+Two deprecated aliases are accepted for one release cycle: `audience` in the request (use `aud`) and `token` in the response (use `access_token`).
 
 Without `admin_secret` the route is not registered and every `/mint` request returns 404.
 
@@ -127,11 +181,13 @@ Without `admin_secret` the route is not registered and every `/mint` request ret
 | Method | Path                                  | Purpose                                                                |
 |---     |---                                    |---                                                                     |
 | GET    | `/.well-known/openid-configuration`   | OIDC discovery document.                                               |
-| GET    | `/jwks`                               | JSON Web Key Set (one RS256 RSA-2048 key, static `kid`).               |
+| GET    | `/.well-known/oauth-authorization-server` | RFC 8414 fallback; identical document to the OIDC path.           |
+| GET    | `/jwks`                               | JSON Web Key Set: the active signing keys (one for a fresh issuer; more during a rotation overlap), each RS256 RSA-2048 or ES256 P-256 with its own `kid`. |
 | GET    | `/userinfo`                           | Bearer-protected. Returns claims with JWT-lifecycle fields stripped.   |
 | POST   | `/userinfo`                           | Same as GET, with the bearer in the header or in `access_token` body.  |
 | GET    | `/authorize`                          | 501 placeholder. The kit does not run authorisation flows.             |
 | POST   | `/token`                              | RFC 8693 token exchange. Trades a verified subject token for a fresh one. |
+| POST   | `/introspect`                         | RFC 7662 token introspection. Honest by default (verifies against the active keys); `control` can override per token. |
 | POST   | `/mint`                               | Admin-only. Mints a JWT from a JSON request. Disabled by default.      |
 
 ## Configuration reference (`mockoidc-console`)
@@ -139,6 +195,7 @@ Without `admin_secret` the route is not registered and every `/mint` request ret
 | Key             | Type                            | Default        | Purpose                                                                              |
 |---              |---                              |---             |---                                                                                   |
 | `listen`        | socket address                  | required       | Bind address. `0.0.0.0:9090` for sidecar deployments.                                |
+| `signing_algorithm` | `"RS256"` or `"ES256"`      | required       | JWS signing algorithm. No default; choose explicitly.                               |
 | `issuer_url`    | string                          | `http://{addr}`| Externally advertised issuer URL. Set when `listen` is not how clients reach you.    |
 | `audience`      | string                          | `mockoidc`     | Default `aud` claim for pre-minted tokens.                                           |
 | `admin_secret`  | string                          | (unset)        | Bearer secret for `POST /mint`. Setting this enables the route.                      |
@@ -168,7 +225,7 @@ Run locally:
 spin up --from spin/spin.toml --variable issuer_url=http://127.0.0.1:3000
 ```
 
-Configuration is read from Spin variables: `issuer_url` (required), `audience` (default `mockoidc`), `admin_secret` (empty disables `/mint`). The RSA keypair persists in Spin's default KV store across cold starts; deleting the KV slot rotates it on the next request—useful for testing verifier behaviour through key rotations.
+Configuration is read from Spin variables: `issuer_url` (required), `signing_algorithm` (required, `RS256` or `ES256`), `audience` (default `mockoidc`), `admin_secret` (empty disables `/mint`). The signing keypair persists in Spin's default KV store across cold starts, tagged with its algorithm so it is decoded with the right codec; deleting the KV slot rotates it on the next request—useful for testing verifier behaviour through key rotations.
 
 The same kit's pure-logic surface (signer, claim builders, response builders) is shared with the native console, so tokens minted by one backend verify cleanly against the other.
 

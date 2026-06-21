@@ -62,7 +62,11 @@
 //! "where do I put it?" question that arises when two siblings
 //! both need a helper.
 
+#[cfg(feature = "control")]
+mod control;
 mod handlers;
+mod introspect;
+mod keyring;
 mod lifecycle;
 mod mint;
 mod token;
@@ -72,23 +76,35 @@ mod tls;
 
 pub use lifecycle::{MockIssuer, StartError, StartOptions};
 
+#[cfg(feature = "control")]
+pub use control::{Endpoint, FaultGuard, FaultResponse};
+
 #[cfg(feature = "tls")]
 pub use tls::TlsConfig;
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::Router;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
-use crate::signer::Signer;
+#[cfg(feature = "control")]
+use control::ControlState;
+use keyring::KeyRing;
 
-/// Internal axum app state. Handlers need the signer (to publish
-/// the JWKS and sign minted tokens), the issuer URL (to embed in
-/// discovery and as the `iss` claim), and—if configured—the
-/// admin secret guarding `/mint`. Bundled into one `Clone` struct
-/// so handler signatures stay one-extractor-wide.
+/// Internal axum app state. Handlers need the key ring (to publish
+/// the JWKS and sign or verify tokens with the current/active
+/// keys), the issuer URL (to embed in discovery and as the `iss`
+/// claim), and—if configured—the admin secret guarding `/mint`.
+/// Bundled into one `Clone` struct so handler signatures stay
+/// one-extractor-wide.
+///
+/// The key ring sits behind an `RwLock` because rotation mutates
+/// it on the live `MockIssuer` while the server task reads it to
+/// serve requests. Critical sections are tiny and synchronous (no
+/// `.await` is held across the guard), so a `std` `RwLock` is
+/// sufficient and avoids an async lock.
 ///
 /// Lives in the parent `server` module rather than in any one
 /// submodule because it is the cross-cutting type every handler
@@ -96,9 +112,15 @@ use crate::signer::Signer;
 /// "own" it and forcing the others to import from it.
 #[derive(Clone)]
 struct AppState {
-	signer: Arc<Signer>,
+	keys: Arc<RwLock<KeyRing>>,
 	issuer_url: String,
 	admin_secret: Option<String>,
+	/// Shared test-control state (faults, tamper, hit accounting).
+	/// Only present under the `control` feature; the same `Arc` is
+	/// held by the `MockIssuer` handle so its arming methods and
+	/// the server's middleware/handlers see one state.
+	#[cfg(feature = "control")]
+	control: Arc<ControlState>,
 }
 
 /// Builds the axum router. Registers the OIDC routes
@@ -116,6 +138,15 @@ fn router(state: AppState) -> Router {
 			"/.well-known/openid-configuration",
 			get(handlers::discovery),
 		)
+		// RFC 8414 fallback: the OAuth 2.0 authorisation-server
+		// metadata path, serving the same document as the OIDC
+		// well-known path. A discovery client that prefers OIDC
+		// but falls back to RFC 8414 (the gateway does) can be
+		// tested against either path.
+		.route(
+			"/.well-known/oauth-authorization-server",
+			get(handlers::discovery),
+		)
 		.route("/jwks", get(handlers::jwks))
 		.route(
 			"/userinfo",
@@ -127,10 +158,22 @@ fn router(state: AppState) -> Router {
 		.route("/authorize", get(handlers::authorize))
 		// `/token` implements RFC 8693 token exchange; see
 		// `token::token` for the contract.
-		.route("/token", post(token::token));
+		.route("/token", post(token::token))
+		// `/introspect` implements RFC 7662 token introspection;
+		// see `introspect::introspect` for the contract.
+		.route("/introspect", post(introspect::introspect));
 	if state.admin_secret.is_some() {
 		router = router.route("/mint", post(mint::mint));
 	}
+	// The control middleware sits ahead of every route: it records
+	// the hit and short-circuits with an armed fault before the
+	// real handler runs. Only layered under the `control` feature,
+	// so a default build has no fault-check overhead.
+	#[cfg(feature = "control")]
+	let router = router.layer(axum::middleware::from_fn_with_state(
+		Arc::clone(&state.control),
+		control::control_middleware,
+	));
 	router.with_state(state)
 }
 

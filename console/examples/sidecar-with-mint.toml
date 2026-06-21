@@ -17,6 +17,11 @@
 # any deployment that is reachable beyond a local laptop.
 
 listen = "127.0.0.1:9090"
+
+# JWS signing algorithm: "RS256" or "ES256". Required—there is no
+# default. Switch to "ES256" for an ECDSA P-256 verifier.
+signing_algorithm = "RS256"
+
 audience = "mockoidc"
 
 # Bearer secret for `POST /mint`. Setting this enables the

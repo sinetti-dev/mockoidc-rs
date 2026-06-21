@@ -22,7 +22,7 @@
 #![cfg(feature = "native")]
 
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use reqwest::StatusCode;
 use rsa::RsaPrivateKey;
 use rsa::pkcs1::EncodeRsaPrivateKey;
@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 /// behaviour against a regression that drops to a bare 401.
 #[tokio::test]
 async fn userinfo_requires_bearer_token() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	let response = reqwest::get(format!("{}/userinfo", issuer.issuer()))
 		.await
@@ -60,7 +62,9 @@ async fn userinfo_requires_bearer_token() {
 /// JWT but does not verify against the issuer's signing key.
 #[tokio::test]
 async fn userinfo_rejects_invalid_bearer() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let client = reqwest::Client::new();
 
 	let response = client
@@ -80,7 +84,9 @@ async fn userinfo_rejects_invalid_bearer() {
 /// just parsing the payload.
 #[tokio::test]
 async fn userinfo_rejects_bearer_signed_by_different_key() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	// Generate a fresh RSA keypair the mock has never seen. We
 	// deliberately do NOT register this key with the mock—the
@@ -123,7 +129,9 @@ async fn userinfo_rejects_bearer_signed_by_different_key() {
 /// userinfo response shape it expects from a production issuer.
 #[tokio::test]
 async fn userinfo_returns_claims_for_valid_bearer() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	let token = issuer
 		.subject("alice")
@@ -168,7 +176,9 @@ async fn userinfo_returns_claims_for_valid_bearer() {
 /// userinfo to GET-only fails loudly here.
 #[tokio::test]
 async fn userinfo_post_with_authorization_header_returns_claims() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let token = issuer
 		.subject("alice")
 		.claim("email", "alice@example.com")
@@ -196,7 +206,9 @@ async fn userinfo_post_with_authorization_header_returns_claims() {
 /// load-test tools).
 #[tokio::test]
 async fn userinfo_post_with_form_body_access_token_returns_claims() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let token = issuer
 		.subject("alice")
 		.claim("email", "alice@example.com")
@@ -224,7 +236,9 @@ async fn userinfo_post_with_form_body_access_token_returns_claims() {
 /// hole.
 #[tokio::test]
 async fn userinfo_post_without_token_returns_401() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let client = reqwest::Client::new();
 
 	let response = client

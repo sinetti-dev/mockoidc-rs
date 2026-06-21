@@ -14,6 +14,11 @@
 # deployments.
 listen = "127.0.0.1:9090"
 
+# JWS signing algorithm: "RS256" or "ES256". Required—there is no
+# default. RS256 is the broadly compatible choice; switch to
+# "ES256" for a verifier-under-test that targets ECDSA P-256.
+signing_algorithm = "RS256"
+
 # Default `aud` claim for pre-minted tokens. Override this if
 # your service-under-test strict-matches a specific audience.
 audience = "mockoidc"

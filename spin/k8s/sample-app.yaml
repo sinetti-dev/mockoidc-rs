@@ -59,6 +59,12 @@ spec:
     # of an inline `value:`.
     - name: admin_secret
       value: ""
+    # Required. JWS signing algorithm for a freshly generated
+    # keypair: "RS256" or "ES256". There is no default. A keypair
+    # already persisted in KV is restored under its own stored
+    # tag, so this only governs first-run generation.
+    - name: signing_algorithm
+      value: "RS256"
 
 ---
 # Service exposing the SpinApp on cluster port 80, mapped to
