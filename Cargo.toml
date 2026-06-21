@@ -16,6 +16,18 @@ readme = "README.md"
 keywords = ["oidc", "openid", "mock", "test", "jwt"]
 categories = ["development-tools::testing", "authentication"]
 
+# The console and spin crates both depend on the kit. Centralising
+# the dependency here keeps the published version requirement in lock
+# step with the workspace version: a release bump updates one line and
+# both consumers inherit it via `mockoidc-kit.workspace = true`. Local
+# builds resolve through the `path`; `cargo publish` resolves through
+# the `version`. `default-features` is off here because cargo forbids a
+# member from disabling a workspace dependency's default features (the
+# wasm `spin` build needs the lean, axum-free surface); the `console`
+# crate opts back into `native` explicitly.
+[workspace.dependencies]
+mockoidc-kit = { path = "kit", version = "0.0.5", default-features = false }
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 cognitive_complexity = "deny"
