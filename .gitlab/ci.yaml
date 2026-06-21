@@ -83,14 +83,25 @@ lint:tls:
   script:
     - cargo clippy --workspace --all-targets --features mockoidc-console/tls -- -D warnings
 
-# Native test suite. Includes the kit's `tls` feature so the
-# `rcgen`-backed self-signed TLS test runs in CI; without the
-# feature `kit/tests/tls.rs` is `cfg`-gated out and the TLS
-# round-trip would only be verified on operator laptops.
+# Control lint: kit with the native-only `control` feature, which
+# adds the in-process test-control affordances (fault injection,
+# discovery tampering, request synchronisation). A separate run so
+# a regression in the feature-gated code surfaces here rather than
+# slipping past the default lint.
+lint:control:
+  stage: check
+  script:
+    - cargo clippy --workspace --all-targets --features mockoidc-kit/control -- -D warnings
+
+# Native test suite. Enables the kit's `tls` feature so the
+# `rcgen`-backed self-signed TLS test runs in CI, and the
+# `control` feature so the test-control affordance suite runs;
+# without each feature the corresponding `cfg`-gated tests would
+# only be verified on operator laptops.
 test:native:
   stage: test
   script:
-    - cargo test --workspace --features mockoidc-console/tls
+    - cargo test --workspace --features mockoidc-console/tls,mockoidc-kit/control
 
 # Wasm build. Verifies that `mockoidc-spin` and its kit
 # dependency (with `--no-default-features` transitively)

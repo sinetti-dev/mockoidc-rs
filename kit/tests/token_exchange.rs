@@ -18,7 +18,7 @@
 #![cfg(feature = "native")]
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -31,7 +31,9 @@ const TOKEN_TYPE_JWT: &str = "urn:ietf:params:oauth:token-type:jwt";
 /// adding a second grant will need to update this test.
 #[tokio::test]
 async fn token_endpoint_rejects_unsupported_grant_type() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let client = reqwest::Client::new();
 
 	let response = client
@@ -56,7 +58,9 @@ async fn token_endpoint_rejects_unsupported_grant_type() {
 /// invariant.
 #[tokio::test]
 async fn token_endpoint_rejects_missing_subject_token() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let client = reqwest::Client::new();
 
 	let response = client
@@ -82,7 +86,9 @@ async fn token_endpoint_rejects_missing_subject_token() {
 /// signature path, not parsing.
 #[tokio::test]
 async fn token_endpoint_rejects_unverifiable_subject_token() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let client = reqwest::Client::new();
 
 	let response = client
@@ -110,7 +116,9 @@ async fn token_endpoint_rejects_unverifiable_subject_token() {
 /// for a different audience while preserving identity.
 #[tokio::test]
 async fn token_endpoint_returns_new_token_with_propagated_claims() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let subject_token = issuer
 		.subject("alice")
 		.claim("email", "alice@example.com")
@@ -159,7 +167,9 @@ async fn token_endpoint_returns_new_token_with_propagated_claims() {
 /// change to the constant cannot ship silently.
 #[tokio::test]
 async fn token_endpoint_uses_default_audience_when_unspecified() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let subject_token = issuer.subject("bob").mint_id_token();
 
 	let client = reqwest::Client::new();

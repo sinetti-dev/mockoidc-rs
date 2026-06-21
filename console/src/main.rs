@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use mockoidc_kit::{MockIssuer, StartOptions, SubjectBuilder};
+use mockoidc_kit::{MockIssuer, SigningAlgorithm, StartOptions, SubjectBuilder};
 
 use crate::config::{Config, ConfigError, SubjectConfig};
 
@@ -86,18 +86,13 @@ async fn run(console: Console) -> Result<(), RunError> {
 }
 
 /// Translates `Config` into a `StartOptions`. Returns an error
-/// only on the TLS path, where we may need to read PEM files
-/// from disk before constructing the kit's `TlsConfig`.
-///
-/// The `Result` wrapping looks unnecessary in non-TLS builds
-/// (which is exactly what clippy says) because the TLS branch
-/// is the only fallible path. Keeping the signature
-/// `Result`-shaped lets the function compile with or without
-/// the `tls` feature without needing two cfg-gated copies of
-/// the call site.
-#[allow(clippy::unnecessary_wraps)]
+/// when the signing algorithm name is unrecognised, and—on the
+/// TLS path—when reading PEM files from disk fails before
+/// constructing the kit's `TlsConfig`.
 fn build_start_options(config: &Config) -> Result<StartOptions, RunError> {
-	let mut options = StartOptions::default().with_listen(config.listen);
+	let algorithm = SigningAlgorithm::from_jws_name(&config.signing_algorithm)
+		.ok_or_else(|| RunError::SigningAlgorithm(config.signing_algorithm.clone()))?;
+	let mut options = StartOptions::new(algorithm).with_listen(config.listen);
 	if let Some(issuer_url) = &config.issuer_url {
 		options = options.with_issuer_url(issuer_url);
 	}
@@ -153,7 +148,7 @@ fn mint_subjects(issuer: &MockIssuer, config: &Config) {
 /// claims reads top-to-bottom rather than nested inside a
 /// `for` loop.
 fn mint_subject(issuer: &MockIssuer, config: &Config, subject: &SubjectConfig) -> String {
-	let mut builder: SubjectBuilder<'_> = issuer.subject(&subject.sub);
+	let mut builder: SubjectBuilder = issuer.subject(&subject.sub);
 	if let Some(audience) = &config.audience {
 		builder = builder.audience(audience);
 	}
@@ -171,6 +166,11 @@ enum RunError {
 	Config(ConfigError),
 	Start(mockoidc_kit::StartError),
 	Signal(std::io::Error),
+	/// The `signing_algorithm` config value is not a recognised
+	/// JWS name. The wrapped string is the offending value, so
+	/// the operator sees what they typed alongside the valid
+	/// options.
+	SigningAlgorithm(String),
 	/// Reading a PEM file specified under `[tls]` failed.
 	/// Path is preserved in the message so the operator
 	/// does not need to re-check their config to find the
@@ -200,6 +200,10 @@ impl std::fmt::Display for RunError {
 			Self::Config(err) => write!(formatter, "{err}"),
 			Self::Start(err) => write!(formatter, "starting issuer: {err}"),
 			Self::Signal(err) => write!(formatter, "waiting for signal: {err}"),
+			Self::SigningAlgorithm(value) => write!(
+				formatter,
+				"unrecognised signing_algorithm `{value}`; valid values are RS256 and ES256",
+			),
 			#[cfg(feature = "tls")]
 			Self::TlsRead { path, source } => {
 				write!(formatter, "reading TLS file {path}: {source}")
@@ -219,6 +223,7 @@ impl std::error::Error for RunError {
 			Self::Config(err) => Some(err),
 			Self::Start(err) => Some(err),
 			Self::Signal(err) => Some(err),
+			Self::SigningAlgorithm(_) => None,
 			#[cfg(feature = "tls")]
 			Self::TlsRead { source, .. } => Some(source),
 			#[cfg(not(feature = "tls"))]

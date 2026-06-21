@@ -33,7 +33,21 @@ use super::{AppState, HandlerError, extract_bearer};
 /// is shared with every other backend (notably the
 /// `mockoidc-spin` component).
 pub(super) async fn discovery(State(state): State<AppState>) -> Json<Value> {
-	Json(discovery_document(&state.issuer_url))
+	// Under the `control` feature, a test may have armed a
+	// mutation that rewrites the served document (so its hash no
+	// longer matches a pinned value). Applied after the canonical
+	// build, on both well-known paths, and a no-op when no tamper
+	// is armed. Without the feature the document is served as-is
+	// (and is never made mutable).
+	#[cfg(feature = "control")]
+	let document = {
+		let mut document = discovery_document(&state.issuer_url);
+		state.control.apply_tamper(&mut document);
+		document
+	};
+	#[cfg(not(feature = "control"))]
+	let document = discovery_document(&state.issuer_url);
+	Json(document)
 }
 
 /// Placeholder for `authorization_endpoint`. Always returns
@@ -46,10 +60,17 @@ pub(super) async fn authorize() -> StatusCode {
 	StatusCode::NOT_IMPLEMENTED
 }
 
-/// Serves the JSON Web Key Set. Always exactly one RSA key—the one
-/// used to sign every ID token this issuer mints.
+/// Serves the JSON Web Key Set: every active key in the ring
+/// (the current signing key plus any retiring keys still inside
+/// their rotation grace window). A fresh issuer publishes exactly
+/// one key.
 pub(super) async fn jwks(State(state): State<AppState>) -> Json<Value> {
-	Json(state.signer.jwks())
+	let jwks = state
+		.keys
+		.read()
+		.expect("key ring lock is not poisoned")
+		.jwks();
+	Json(jwks)
 }
 
 /// Body schema for `POST /userinfo` per RFC 6750 §2.2: a
@@ -124,7 +145,9 @@ pub(super) async fn userinfo_post(
 /// every backend produces the same response shape.
 fn verify_and_strip(state: &AppState, token: &str) -> Result<Value, HandlerError> {
 	let mut claims = state
-		.signer
+		.keys
+		.read()
+		.expect("key ring lock is not poisoned")
 		.verify(token, &state.issuer_url)
 		.map_err(|_| HandlerError::Unauthorized)?;
 	strip_jwt_only_claims(&mut claims);

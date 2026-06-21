@@ -12,10 +12,11 @@
 //! # Example
 //!
 //! ```no_run
-//! # use mockoidc_kit::MockIssuer;
+//! # use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 //! # use serde_json::json;
 //! # async fn run() {
-//! let issuer = MockIssuer::start().await.unwrap();
+//! // The signing algorithm is chosen explicitly; there is no default.
+//! let issuer = MockIssuer::start(SigningAlgorithm::Rs256).await.unwrap();
 //! let token = issuer
 //!     .subject("alice")
 //!     .claim("email", "alice@example.com")
@@ -28,7 +29,8 @@
 //! # Module layout
 //!
 //! - `server`—the `MockIssuer` type and its axum app
-//! - `signer`—RSA keypair, JWT signing, JWK publication
+//! - `signer`—the signing keypair (RS256 or ES256), JWT
+//!   signing, and JWK publication
 //! - `subject`—the `SubjectBuilder` returned from
 //!   `MockIssuer::subject`
 //!
@@ -50,7 +52,9 @@ mod subject;
 
 #[cfg(feature = "tls")]
 pub use server::TlsConfig;
+#[cfg(feature = "control")]
+pub use server::{Endpoint, FaultGuard, FaultResponse};
 #[cfg(feature = "native")]
 pub use server::{MockIssuer, StartError, StartOptions};
-pub use signer::{DEFAULT_KID, Signer, SignerError};
+pub use signer::{DEFAULT_KID, Signer, SignerError, SigningAlgorithm};
 pub use subject::{DEFAULT_AUDIENCE, DEFAULT_LIFETIME, SubjectBuilder, TokenSpec, mint_id_token};

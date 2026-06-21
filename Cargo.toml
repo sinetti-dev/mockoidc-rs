@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.5"
 edition = "2024"
 license = "LGPL-3.0"
 repository = "https://gitlab.com/sinetti/mockoidc-rs"

@@ -1,15 +1,15 @@
 //! `StartOptions` integration tests.
 //!
 //! Covers the knobs `MockIssuer::start_with` exposes that
-//! `MockIssuer::start` cannot reach. The default-path tests in
-//! `discovery_jwks.rs` already cover `StartOptions::default()`
-//! implicitly via `start()`, so this file owns the override
-//! behaviour.
+//! `MockIssuer::start` cannot reach. The base-path tests in
+//! `discovery_jwks.rs` already cover `StartOptions::new` implicitly
+//! via `start(SigningAlgorithm::Rs256)`, so this file owns the
+//! override behaviour.
 
 #![cfg(feature = "native")]
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use mockoidc_kit::{MockIssuer, StartOptions};
+use mockoidc_kit::{MockIssuer, SigningAlgorithm, StartOptions};
 use serde_json::Value;
 
 /// A caller-supplied `issuer_url` overrides the bound-address
@@ -28,7 +28,7 @@ async fn issuer_url_override_appears_in_discovery_and_tokens() {
 	// assertions below will fail and identify which surface
 	// missed the override.
 	let advertised = "http://issuer.example.test:8443";
-	let options = StartOptions::default().with_issuer_url(advertised);
+	let options = StartOptions::new(SigningAlgorithm::Rs256).with_issuer_url(advertised);
 	let issuer = MockIssuer::start_with(options).await.expect("start issuer");
 
 	assert_eq!(issuer.issuer(), advertised);
@@ -90,9 +90,11 @@ async fn issuer_url_override_appears_in_discovery_and_tokens() {
 /// the token-header `kid` must match.
 #[tokio::test]
 async fn custom_kid_appears_in_jwks_and_token_header() {
-	let issuer = MockIssuer::start_with(StartOptions::default().with_kid("rotation-test-key"))
-		.await
-		.expect("start issuer");
+	let issuer = MockIssuer::start_with(
+		StartOptions::new(SigningAlgorithm::Rs256).with_kid("rotation-test-key"),
+	)
+	.await
+	.expect("start issuer");
 
 	let jwks: Value = reqwest::get(format!("{}/jwks", issuer.issuer()))
 		.await

@@ -20,7 +20,7 @@
 use std::time::{Duration, SystemTime};
 
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
-use mockoidc_kit::MockIssuer;
+use mockoidc_kit::{MockIssuer, SigningAlgorithm};
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -31,7 +31,9 @@ use serde_json::Value;
 /// at which a reviewer can ask "is the new default deliberate?".
 #[tokio::test]
 async fn default_lifetime_is_one_hour() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let token = issuer.subject("alice").mint_id_token();
 
 	let claims = decode_unverified_lifetime_fields(&issuer, &token).await;
@@ -46,10 +48,12 @@ async fn default_lifetime_is_one_hour() {
 /// the signed payload, not just the builder's internal state.
 #[tokio::test]
 async fn expires_in_overrides_lifetime() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 	let token = issuer
 		.subject("alice")
-		.expires_in(Duration::from_secs(120))
+		.expires_in(Duration::from_mins(2))
 		.mint_id_token();
 
 	let claims = decode_unverified_lifetime_fields(&issuer, &token).await;
@@ -64,13 +68,23 @@ async fn expires_in_overrides_lifetime() {
 /// the token's `iat` matches it byte-for-byte.
 #[tokio::test]
 async fn issued_at_overrides_iat() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
 	// 2024-01-01T00:00:00Z—an arbitrary fixed point that is
 	// far enough in the past that the default 1h lifetime
 	// renders the token expired, which is fine because this
 	// test only inspects `iat` and uses the lifetime-aware
 	// decoder helper that does not validate `exp`.
+	// 2024-01-01T00:00:00Z as seconds since the epoch—the value
+	// asserted on `iat` below. `from_secs` is also the readable
+	// form for a wall-clock instant. `duration_suboptimal_units`
+	// is allowed because the value divides evenly into days, so
+	// the lint demands `from_days`, which is still unstable
+	// (rust-lang/rust#120301)—there is no stable lint-clean
+	// spelling of this timestamp.
+	#[allow(clippy::duration_suboptimal_units)]
 	let fixed_iat = SystemTime::UNIX_EPOCH + Duration::from_secs(1_704_067_200);
 	let token = issuer.subject("alice").issued_at(fixed_iat).mint_id_token();
 
@@ -86,13 +100,15 @@ async fn issued_at_overrides_iat() {
 /// just checking the signature.
 #[tokio::test]
 async fn expired_token_is_rejected_by_userinfo() {
-	let issuer = MockIssuer::start().await.expect("start issuer");
+	let issuer = MockIssuer::start(SigningAlgorithm::Rs256)
+		.await
+		.expect("start issuer");
 
-	let two_hours_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
+	let two_hours_ago = SystemTime::now() - Duration::from_hours(2);
 	let expired = issuer
 		.subject("alice")
 		.issued_at(two_hours_ago)
-		.expires_in(Duration::from_secs(3600))
+		.expires_in(Duration::from_hours(1))
 		.mint_id_token();
 
 	let client = reqwest::Client::new();
