@@ -26,7 +26,7 @@ workspace = true
 # `mint_id_token`). `default-features = false` strips the axum HTTP
 # layer so the wasm32-wasip1 build does not try to compile axum or
 # tokio (neither targets wasm cleanly).
-mockoidc-kit = { path = "../kit", default-features = false, version = "0.0.0" }
+mockoidc-kit = { workspace = true, default-features = false }
 
 # Spin SDK: the `#[http_component]` macro that exports the wasm
 # entry point, the HTTP request/response types, the
